@@ -759,6 +759,7 @@ class MapTracker {
         if (!this.userId) {
             return;
         }
+        const loadStartedAt = new Date().toISOString();
         
         // paginate for 1000+ rows
         const pageSize = 1000;
@@ -784,7 +785,9 @@ class MapTracker {
         }
 
         // assign a fresh array so overlapping loads can't duplicate locations
-        this.visitedLocations = allData.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }));
+        // (keep spots tracked live while the query was running)
+        const liveSpots = this.visitedLocations.filter(l => l.ts >= loadStartedAt);
+        this.visitedLocations = allData.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at })).concat(liveSpots);
         this.updateMask();
     }
 
