@@ -67,6 +67,7 @@ function getContrastColor(hex) {
 
 function updateProfileButton(profile) {
     const btn = document.getElementById('profile-btn');
+    btn.classList.toggle('signed-out', !profile);
     if (!profile) {
         btn.style.display = 'block';
         btn.style.background = '#808080';
@@ -74,7 +75,7 @@ function updateProfileButton(profile) {
         const img = document.getElementById('profile-avatar');
         const initials = document.getElementById('profile-initials');
         img.style.display = 'none';
-        initials.textContent = '?';
+        initials.textContent = 'Sign in';
         initials.style.display = 'block';
         return;
     }

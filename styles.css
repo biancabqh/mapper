@@ -413,6 +413,15 @@ button {
 
 #profile-btn:hover { transform: translateY(-50%) scale(1.1); }
 
+#profile-btn.signed-out {
+    width: auto;
+    height: auto;
+    padding: 0.4rem 0.9rem;
+    border-radius: 20px;
+    font-size: 0.9rem;
+    white-space: nowrap;
+}
+
 #left-buttons {
     position: absolute;
     left: 2vw;
@@ -449,6 +458,11 @@ button {
     #profile-btn {
         width: 32px;
         height: 32px;
+    }
+    #profile-btn.signed-out {
+        width: auto;
+        height: auto;
+        font-size: 0.75rem;
     }
 }
 
