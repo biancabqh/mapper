@@ -45,7 +45,7 @@ If you have any suggestions for what to add feel free to tell me :D
 - stop asking location
 - fix mobile view
 - [x] fix incognito image - just turn into sign in button
-- fix heatmap entire button flipping the switch
+- [x] fix heatmap entire button flipping the switch
 - fix overlay location dot sizing during map resize
 - fix moving map around and the circles and location don't move smoothly
 - change px to vw/vh

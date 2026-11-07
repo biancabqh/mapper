@@ -239,7 +239,9 @@ const heatmapToggle = document.getElementById('heatmap-toggle');
 const heatmapSlider = document.getElementById('heatmap-slider');
 const heatmapStatus = document.getElementById('heatmap-status');
 if (heatmapToggle && heatmapSlider && heatmapStatus) {
-    heatmapToggle.addEventListener('click', () => {
+    heatmapToggle.addEventListener('click', (e) => {
+        // only the switch itself flips the heatmap, not the whole button
+        if (!e.target.closest('.slider-switch')) return;
         heatmapSlider.checked = !heatmapSlider.checked;
         heatmapEnabled = heatmapSlider.checked;
         heatmapStatus.textContent = heatmapEnabled ? 'ON' : 'OFF';
