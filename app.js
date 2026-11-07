@@ -1428,3 +1428,13 @@ document.addEventListener("click", (e) => {
     }
 
 });
+
+// press Enter to submit forms
+['auth-email', 'auth-password', 'auth-username'].forEach(id => {
+    document.getElementById(id).addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') document.getElementById('auth-submit').click();
+    });
+});
+document.getElementById('friend-username').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('send-friend-request').click();
+});
