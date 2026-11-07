@@ -148,18 +148,27 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
     const errEl = document.getElementById('auth-error');
     errEl.textContent = '';
 
-    if (isSignUp) {
-        if (!username) { errEl.textContent = 'Please choose a username.'; return; }
-        const { data, error } = await sb.auth.signUp({ email, password });
-        if (error) { errEl.textContent = error.message; return; }
-        const { error: profileError } = await sb.from('profiles').insert({ id: data.user.id, username, color: '#ffffff' });
-        if (profileError) { 
-            errEl.textContent = 'Account created but profile setup failed. Please try signing in.'; 
-            return; 
+    if (!email || !password) { errEl.textContent = 'Please enter your email and password.'; return; }
+
+    const submitBtn = document.getElementById('auth-submit');
+    submitBtn.disabled = true;
+    try {
+        if (isSignUp) {
+            if (!username) { errEl.textContent = 'Please choose a username (you can change it later).'; return; }
+            const { data, error } = await sb.auth.signUp({ email, password });
+            if (error) { errEl.textContent = error.message; return; }
+            if (!data.user) { errEl.textContent = 'Check your email to confirm your account, then sign in.'; return; }
+            const { error: profileError } = await sb.from('profiles').insert({ id: data.user.id, username, color: '#ffffff' });
+            if (profileError) {
+                errEl.textContent = 'Account created but profile setup failed. Please try signing in.';
+                return;
+            }
+        } else {
+            const { error } = await sb.auth.signInWithPassword({ email, password });
+            if (error) { errEl.textContent = error.message; return; }
         }
-    } else {
-        const { error } = await sb.auth.signInWithPassword({ email, password });
-        if (error) { errEl.textContent = error.message; return; }
+    } finally {
+        submitBtn.disabled = false;
     }
 });
 
