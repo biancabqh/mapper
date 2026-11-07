@@ -1262,6 +1262,7 @@ async function openFriendsModal() {
             removeBtn.className = 'friend-remove';
             removeBtn.textContent = '✕ Remove';
             removeBtn.addEventListener('click', async () => {
+                if (!confirm(`Remove ${friend.username || 'this friend'} from your friends?`)) return;
                 await removeFriend(friendship.id);
                 openFriendsModal();
             });

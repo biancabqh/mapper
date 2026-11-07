@@ -63,7 +63,7 @@ If you have any suggestions for what to add feel free to tell me :D
 - add want to go places
 - chat/react to places - be able to select a circle if you click it and there's actions such as react, which sends to the chat with that person
 - notification showing you have a friend request
-- confirmation for removing friends
+- [x] confirmation for removing friends
 - in the no friends yet, add rotating messages
 - share app with others and they join - unlock perks
 - test actual location and moving
