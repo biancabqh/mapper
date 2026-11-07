@@ -1418,9 +1418,14 @@ document.getElementById('copy-share-link').addEventListener('click', async () =>
     const input = document.getElementById('share-link');
     const button = document.getElementById('copy-share-link');
 
-    await navigator.clipboard.writeText(input.value);
-
-    button.textContent = "Copied!";
+    try {
+        await navigator.clipboard.writeText(input.value);
+        button.textContent = "Copied!";
+    } catch (e) {
+        // clipboard blocked: select the text so it can be copied manually
+        input.select();
+        button.textContent = "Press Ctrl+C";
+    }
 
     setTimeout(() => {
         button.textContent = "Copy Link";
