@@ -806,11 +806,12 @@ class MapTracker {
             return;
         }
         
-        // load friend locations
-        for (const friendship of friendsData) {
+        // load friend locations (all friends in parallel)
+        const loaded = {};
+        await Promise.all(friendsData.map(async (friendship) => {
             const friendId = friendship.user_id_1 === this.userId ? friendship.user_id_2 : friendship.user_id_1;
             const friendInfo = friendship.user_id_1 === this.userId ? friendship.friend2 : friendship.friend1;
-            
+
             const pageSize = 1000;
             let page = 0;
             let allLocations = [];
@@ -832,14 +833,18 @@ class MapTracker {
             }
 
             if (allLocations.length > 0) {
-                this.friendsLocations[friendId] = {
+                loaded[friendId] = {
                     color: friendInfo?.color || '#ffffff',
                     username: friendInfo?.username || 'Friend',
                     locations: allLocations.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
                 };
             }
-        }
-        
+        }));
+
+        // toggled off (or signed out) while loading: don't show them
+        const slider = document.getElementById('show-friends-slider');
+        if ((slider && !slider.checked) || !this.userId) return;
+        this.friendsLocations = loaded;
         this.updateMask();
     }
 
