@@ -783,9 +783,8 @@ class MapTracker {
             page++;
         }
 
-        for (const row of allData) {
-            this.visitedLocations.push({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at });
-        }
+        // assign a fresh array so overlapping loads can't duplicate locations
+        this.visitedLocations = allData.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }));
         this.updateMask();
     }
 
