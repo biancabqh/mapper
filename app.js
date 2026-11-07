@@ -1396,15 +1396,18 @@ async function createShareLink() {
         return;
     }
 
-    const url = window.location.href.replace("index.html", "").replace(/\/$/, "") + "/share.html?token=" + token;
+    // resolve relative to this page so query strings, hashes and index.html don't break the link
+    const url = new URL('share.html', window.location.href.split(/[?#]/)[0]);
+    url.searchParams.set('token', token);
+    const shareUrl = url.toString();
 
-    document.getElementById('share-link').value = url;
+    document.getElementById('share-link').value = shareUrl;
 
     const canvas = document.getElementById("qr-code");
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    QRCode.toCanvas(canvas, url, function (error) {
+    QRCode.toCanvas(canvas, shareUrl, function (error) {
         if (error) console.error(error);
     });
 
