@@ -1058,24 +1058,25 @@ async function cancelFriendRequest(requestId) {
 
 async function acceptFriendRequest(requestId, fromUserId, toUserId) {
     try {
-        const { error: updateError } = await sb.from('friend_requests').update({ status: 'accepted' }).eq('id', requestId);
-        
-        if (updateError) {
-            return { error: updateError.message };
-        }
-        
         const user1 = fromUserId < toUserId ? fromUserId : toUserId;
         const user2 = fromUserId < toUserId ? toUserId : fromUserId;
-        
+
+        // create the friendship first so a failure doesn't leave an accepted request with no friend
         const { error: friendError } = await sb.from('friends').insert({
             user_id_1: user1,
             user_id_2: user2
         });
-        
+
         if (friendError) {
             return { error: friendError.message };
         }
-        
+
+        const { error: updateError } = await sb.from('friend_requests').update({ status: 'accepted' }).eq('id', requestId);
+
+        if (updateError) {
+            return { error: updateError.message };
+        }
+
         return { success: true };
     } catch (e) {
         return { error: e.message };
