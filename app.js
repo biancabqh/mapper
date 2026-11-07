@@ -434,6 +434,8 @@ document.getElementById('avatar-upload').addEventListener('change', async (e) =>
 
     if (!file) return;
     const statusEl = document.getElementById('profile-status');
+    if (!file.type.startsWith('image/')) { statusEl.textContent = 'Please choose an image file.'; e.target.value = ''; return; }
+    if (file.size > 5 * 1024 * 1024) { statusEl.textContent = 'Image must be under 5 MB.'; e.target.value = ''; return; }
     statusEl.textContent = 'Uploading...';
     const { data: sessionData } = await sb.auth.getSession();
     const userId = sessionData.session.user.id;
@@ -1442,6 +1444,15 @@ document.addEventListener("click", (e) => {
         options.classList.add("hidden");
     }
 
+});
+
+// Escape closes whichever modal is open
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    ['profile-modal', 'add-friend-modal', 'auth-screen'].forEach(id => {
+        document.getElementById(id).style.display = 'none';
+    });
+    document.getElementById('share-modal').classList.add('hidden');
 });
 
 // press Enter to submit forms
