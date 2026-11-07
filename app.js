@@ -1235,6 +1235,13 @@ async function openFriendsModal() {
     friendsList.innerHTML = '';
     
     if (friends.length === 0) {
+        const noFriendsMessages = [
+            'No friends yet',
+            'Add a friend by their username to see where they\'ve been!',
+            'Maybe you\'ve visited the same place without knowing...',
+            'Your map is better with friends on it.'
+        ];
+        noFriendsMsg.textContent = noFriendsMessages[Math.floor(Math.random() * noFriendsMessages.length)];
         noFriendsMsg.style.display = 'block';
     } else {
         noFriendsMsg.style.display = 'none';
