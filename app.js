@@ -1344,11 +1344,18 @@ sb.auth.onAuthStateChange(async (event, session) => {
         if (tracker) {
             tracker.userId = null;
             tracker.visitedLocations = [];
+            tracker.friendsLocations = {};
             tracker._lastTrackedLocation = null;
             tracker.setColor('#ffffff');
             tracker.updateMask();
         }
         
+        // reset the friends toggle so the next account starts with it off
+        const fSlider = document.getElementById('show-friends-slider');
+        if (fSlider) fSlider.checked = false;
+        const fStatus = document.getElementById('show-friends-status');
+        if (fStatus) fStatus.textContent = 'OFF';
+
         _lastSignedInUserId = null;
         currentProfile = null;
         updateProfileButton(null);
