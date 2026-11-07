@@ -439,7 +439,7 @@ document.getElementById('avatar-upload').addEventListener('change', async (e) =>
     statusEl.textContent = 'Uploading...';
     const { data: sessionData } = await sb.auth.getSession();
     const userId = sessionData.session.user.id;
-    const ext = file.name.split('.').pop();
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
     const path = `${userId}/avatar.${ext}`;
     const { error: uploadError } = await sb.storage.from('avatars').upload(path, file, { upsert: true });
 
@@ -523,7 +523,14 @@ class MapTracker {
             }).addTo(this.map);
 
             this.createMaskOverlay();
-            this.map.on('moveend zoomend', () => this.updateMask());
+            // redraw during the move (throttled to one frame) so circles follow the map smoothly
+            this.map.on('move zoom moveend zoomend resize', () => {
+                if (this._maskFrame) return;
+                this._maskFrame = requestAnimationFrame(() => {
+                    this._maskFrame = null;
+                    this.updateMask();
+                });
+            });
             this.map.on('zoom', () => this.updateCustomMarkerPosition());
             this.map.on('move', () => this.updateCustomMarkerPosition());
             
@@ -1145,7 +1152,7 @@ async function openFriendsModal() {
     } else {
         noPendingSentMsg.style.display = 'none';
         for (const request of pendingSent) {
-            const toUser = request.to; 
+            const toUser = request.to || {};
             const pendingDiv = document.createElement('div');
             pendingDiv.className = 'pending-sent-item';
             
@@ -1190,7 +1197,7 @@ async function openFriendsModal() {
     } else {
         noRequestsMsg.style.display = 'none';
         for (const request of requests) {
-            const fromUser = request.from;
+            const fromUser = request.from || {};
             const requestDiv = document.createElement('div');
             requestDiv.className = 'friend-request-item';
             
@@ -1256,7 +1263,7 @@ async function openFriendsModal() {
     } else {
         noFriendsMsg.style.display = 'none';
         for (const friendship of friends) {
-            const friend = friendship.user_id_1 === currentProfile.id ? friendship.friend2 : friendship.friend1;
+            const friend = (friendship.user_id_1 === currentProfile.id ? friendship.friend2 : friendship.friend1) || {};
             
             const friendDiv = document.createElement('div');
             friendDiv.className = 'friend-item';
