@@ -959,7 +959,7 @@ class MapTracker {
 // friending
 async function sendFriendRequest(fromUserId, toUsername) {
     try {
-        const { data: recipientData, error: recipientError } = await sb.from('profiles').select('id').ilike('username', toUsername);
+        const { data: recipientData, error: recipientError } = await sb.from('profiles').select('id').ilike('username', toUsername.replace(/[\\%_]/g, '\\$&'));
         
         if (recipientError) {
             return { error: 'Database error: ' + recipientError.message };
