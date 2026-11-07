@@ -38,7 +38,7 @@ If you have any suggestions for what to add feel free to tell me :D
 
 
 *Fix:*
-- fix share
+- [x] fix share (link now built correctly from any page URL)
 - share should include thru messages, tell them to create account to friend the person
 - forgot password
 - stay signed in after reload
@@ -47,7 +47,7 @@ If you have any suggestions for what to add feel free to tell me :D
 - [x] fix incognito image - just turn into sign in button
 - [x] fix heatmap entire button flipping the switch
 - fix overlay location dot sizing during map resize
-- fix moving map around and the circles and location don't move smoothly
+- [x] fix moving map around and the circles and location don't move smoothly
 - change px to vw/vh
 - choosing username should be optional - it automatically makes one for them if they don't choose - OR MAKE IT SO THAT YOU MUST CHOOSE BUT SAY CAN CHANGE LATER
 - check default username profile picture is green
