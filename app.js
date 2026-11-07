@@ -1397,7 +1397,7 @@ async function createShareLink() {
     }
 
     // resolve relative to this page so query strings, hashes and index.html don't break the link
-    const url = new URL('share.html', window.location.href.split(/[?#]/)[0]);
+    const url = new URL('share.html', window.location.href.split(/[?#]/)[0].replace(/\/([^\/.]+)$/, '/$1/'));
     url.searchParams.set('token', token);
     const shareUrl = url.toString();
 
