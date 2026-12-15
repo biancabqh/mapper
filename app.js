@@ -569,16 +569,18 @@ class MapTracker {
             // Leaflet fires zoomanim (not zoom) per frame during animated
             // zoom; scale the overlay with the tiles so circles and the
             // location dot track instead of jumping at zoomend.
+            this.map.on('zoomstart', () => { this._zoomStartZoom = this.map.getZoom(); });
             this.map.on('zoomanim', (e) => {
                 if (!this.maskCanvas) return;
+                const scale = Math.pow(2, e.zoom - (this._zoomStartZoom ?? this.map.getZoom()));
                 const center = this.map.latLngToContainerPoint(e.center);
                 const origin = `${center.x}px ${center.y}px`;
                 this.maskCanvas.style.transformOrigin = origin;
-                this.maskCanvas.style.transform = `scale(${e.scale})`;
+                this.maskCanvas.style.transform = `scale(${scale})`;
                 if (this.customMarkerElement) {
                     this.customMarkerElement.style.transformOrigin = origin;
                     this.customMarkerElement.style.transform =
-                        `translate(-50%, -50%) scale(${e.scale})`;
+                        `translate(-50%, -50%) scale(${scale})`;
                 }
                 this._zoomAnimating = true;
             });
