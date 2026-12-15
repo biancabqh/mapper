@@ -476,6 +476,25 @@ button {
         height: auto;
         font-size: 0.75rem;
     }
+    /* vw fonts shrink to unreadable on phones; floor them */
+    header h1 {
+        font-size: 1.8rem;
+    }
+    header p {
+        font-size: 0.85rem;
+        text-align: center;
+        padding: 0 4.5rem;
+    }
+    #add-friend-btn, #share-map-btn {
+        padding: 0.5rem 0.7rem;
+        font-size: 0.85rem;
+    }
+    body {
+        height: 100dvh;
+    }
+    .container {
+        height: calc(100dvh - 8vh);
+    }
 }
 
 #profile-modal {
