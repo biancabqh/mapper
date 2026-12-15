@@ -443,6 +443,18 @@ button {
     font-weight: bold;
 }
 
+#friend-request-badge {
+    background: #e53935;
+    color: white;
+    border-radius: 999px;
+    min-width: 1.2em;
+    padding: 0 0.35em;
+    margin-left: 0.4em;
+    font-size: 0.8em;
+    line-height: 1.5;
+    text-align: center;
+}
+
 #add-friend-btn:hover, #share-map-btn:hover {
     transform: scale(1.05);
 }

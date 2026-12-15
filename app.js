@@ -121,6 +121,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         tracker.setColor(currentProfile?.color || '#ffffff');
 
         updateProfileButton(currentProfile);
+        updateFriendRequestBadge();
     } else {
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('app-screen').style.display = 'flex';
@@ -1162,6 +1163,14 @@ async function removeFriend(friendshipId) {
     }
 }
 
+async function updateFriendRequestBadge() {
+    const badge = document.getElementById('friend-request-badge');
+    if (!badge || !currentProfile) return;
+    const requests = await loadFriendRequests(currentProfile.id);
+    badge.textContent = requests.length > 0 ? String(requests.length) : '';
+    badge.classList.toggle('hidden', requests.length === 0);
+}
+
 async function openFriendsModal() {
     document.getElementById('add-friend-modal').style.display = 'flex';
     document.getElementById('friend-username').value = '';
@@ -1324,6 +1333,7 @@ async function openFriendsModal() {
             friendsList.appendChild(friendDiv);
         }
     }
+    updateFriendRequestBadge();
 }
 
 let _lastSignedInUserId = null;
@@ -1364,6 +1374,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
         document.getElementById('timestamps-toggle').style.display = 'grid';
         document.getElementById('menu-btn').style.display = 'flex';
         updateProfileButton(currentProfile);
+        updateFriendRequestBadge();
     } else if (event === 'SIGNED_OUT') {
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('profile-modal').style.display = 'none';
