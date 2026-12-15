@@ -172,6 +172,23 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
     }
 });
 
+document.getElementById('auth-forgot').addEventListener('click', async () => {
+    const email = document.getElementById('auth-email').value.trim();
+    const errEl = document.getElementById('auth-error');
+    if (!email) { errEl.textContent = 'Enter your email above, then tap Forgot password.'; return; }
+    const btn = document.getElementById('auth-forgot');
+    btn.disabled = true;
+    try {
+        const { error } = await sb.auth.resetPasswordForEmail(email, {
+            redirectTo: window.location.href.split(/[?#]/)[0]
+        });
+        errEl.textContent = error ? error.message
+            : 'Password reset email sent — check your inbox.';
+    } finally {
+        btn.disabled = false;
+    }
+});
+
 document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('profile-modal').style.display = 'none';
     document.getElementById('auth-screen').style.display = 'none';

@@ -974,6 +974,13 @@ button {
     font-family: 'Courier New', monospace;
 }
 
+#auth-forgot {
+    background: transparent !important;
+    color: #555 !important;
+    font-size: 0.85rem;
+    text-decoration: underline;
+}
+
 #auth-toggle {
     background: transparent !important;
     color: #555 !important;
