@@ -566,6 +566,29 @@ class MapTracker {
             });
             this.map.on('zoom', () => this.updateCustomMarkerPosition());
             this.map.on('move', () => this.updateCustomMarkerPosition());
+            // Leaflet fires zoomanim (not zoom) per frame during animated
+            // zoom; scale the overlay with the tiles so circles and the
+            // location dot track instead of jumping at zoomend.
+            this.map.on('zoomanim', (e) => {
+                if (!this.maskCanvas) return;
+                const center = this.map.latLngToContainerPoint(e.center);
+                const origin = `${center.x}px ${center.y}px`;
+                this.maskCanvas.style.transformOrigin = origin;
+                this.maskCanvas.style.transform = `scale(${e.scale})`;
+                if (this.customMarkerElement) {
+                    this.customMarkerElement.style.transformOrigin = origin;
+                    this.customMarkerElement.style.transform =
+                        `translate(-50%, -50%) scale(${e.scale})`;
+                }
+                this._zoomAnimating = true;
+            });
+            this.map.on('zoomend', () => {
+                if (this.maskCanvas) this.maskCanvas.style.transform = '';
+                if (this.customMarkerElement) this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
+                this._zoomAnimating = false;
+                this.updateMask();
+                this.updateCustomMarkerPosition();
+            });
             
             setTimeout(() => {
                 if (this.map) {
