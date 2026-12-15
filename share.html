@@ -6,7 +6,7 @@
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0" />
 
-    <title>Shared Map</title> <!-- change to _username_'s map -->
+    <title>Shared Map</title>
 
     <link rel="stylesheet"
           href="styles.css">
@@ -17,12 +17,56 @@
           href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+    <style>
+        #share-header {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            padding: 0.6rem 1rem;
+            background: rgba(255, 255, 255, 0.92);
+            font-family: 'Courier New', monospace;
+        }
+        #share-title { font-weight: bold; }
+        #share-cta {
+            background: rgb(100, 170, 130);
+            color: white;
+            padding: 0.45rem 0.9rem;
+            border-radius: 5px;
+            font-weight: bold;
+            text-decoration: none;
+            white-space: nowrap;
+        }
+        #share-message {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 1rem;
+            font-family: 'Courier New', monospace;
+            text-align: center;
+            padding: 1rem;
+        }
+    </style>
 </head>
 
 <body>
 
+    <div id="share-header" class="hidden">
+        <span id="share-title">Shared Map</span>
+        <a id="share-cta" href="./">Create your own map</a>
+    </div>
     <div id="map"
          style="width:100vw;height:100vh;"></div>
+    <div id="share-message" class="hidden"></div>
 
     <script>
         const SUPABASE_URL =
@@ -36,6 +80,19 @@
             SUPABASE_ANON_KEY
         );
 
+        function showMessage(text) {
+            document.getElementById('map').classList.add('hidden');
+            const el = document.getElementById('share-message');
+            el.textContent = '';
+            const p = document.createElement('p');
+            p.textContent = text;
+            const a = document.createElement('a');
+            a.href = './';
+            a.textContent = 'Go to Mapper';
+            el.append(p, a);
+            el.classList.remove('hidden');
+        }
+
         async function loadSharedMap() {
 
             const params =
@@ -44,7 +101,7 @@
             const token = params.get("token");
 
             if (!token) {
-                document.body.innerHTML = "Invalid link";
+                showMessage("This share link is missing its token.");
                 return;
             }
 
@@ -53,19 +110,78 @@
                 .select('*')
                 .eq('token', token)
                 .single();
-                    
+
             if (error || !data) {
-                document.body.innerHTML = "Share not found";
+                showMessage("This share link was not found.");
                 return;
             }
 
-            const { data: locations } = await sb
-                .from('visited_locations')
-                .select('*')
-                .eq('user_id', data.shared_user_id);
+            if (data.expires_at && new Date(data.expires_at) < new Date()) {
+                showMessage("This share link has expired. Ask for a new one!");
+                return;
             }
 
-            loadSharedMap();
+            const { data: profile } = await sb
+                .from('profiles')
+                .select('username, color')
+                .eq('id', data.shared_user_id)
+                .single();
+
+            const username = profile?.username || 'Someone';
+            const color = profile?.color || '#64aa82';
+            document.title = `${username}'s map`;
+            document.getElementById('share-title').textContent =
+                `${username}'s map — create an account to friend them and share yours!`;
+            document.getElementById('share-header').classList.remove('hidden');
+
+            // paginate like the main app so 1000+ locations all show
+            const pageSize = 1000;
+            let page = 0;
+            let locations = [];
+            while (true) {
+                const from = page * pageSize;
+                const { data: rows, error: locError } = await sb
+                    .from('visited_locations')
+                    .select('lat, lng, created_at')
+                    .eq('user_id', data.shared_user_id)
+                    .range(from, from + pageSize - 1);
+                if (locError) {
+                    showMessage("Could not load this map. Try again later.");
+                    return;
+                }
+                if (!rows || rows.length === 0) break;
+                locations = locations.concat(rows);
+                if (rows.length < pageSize) break;
+                page++;
+            }
+
+            const map = L.map('map').setView([20, 0], 2);
+            L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+                maxZoom: 17
+            }).addTo(map);
+
+            if (locations.length === 0) {
+                document.getElementById('share-title').textContent =
+                    `${username} hasn't uncovered anywhere yet.`;
+                return;
+            }
+
+            const bounds = [];
+            for (const loc of locations) {
+                L.circle([loc.lat, loc.lng], {
+                    radius: 500,
+                    color,
+                    weight: 1,
+                    fillColor: color,
+                    fillOpacity: 0.45
+                }).addTo(map);
+                bounds.push([loc.lat, loc.lng]);
+            }
+            map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+        }
+
+        loadSharedMap().catch(() =>
+            showMessage("Could not load this map. Try again later."));
     </script>
 
 </body>
