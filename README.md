@@ -39,11 +39,11 @@ If you have any suggestions for what to add feel free to tell me :D
 
 *Fix:*
 - [x] fix share (link now built correctly from any page URL)
-- share should include thru messages, tell them to create account to friend the person
-- forgot password
+- [x] share should include thru messages, tell them to create account to friend the person
+- [x] forgot password
 - stay signed in after reload
 - stop asking location
-- fix mobile view
+- [x] fix mobile view (readable header, dvh; still check on a real phone)
 - [x] fix incognito image - just turn into sign in button
 - [x] fix heatmap entire button flipping the switch
 - fix overlay location dot sizing during map resize
@@ -62,7 +62,7 @@ If you have any suggestions for what to add feel free to tell me :D
 - favourite place, puts a star there
 - add want to go places
 - chat/react to places - be able to select a circle if you click it and there's actions such as react, which sends to the chat with that person
-- notification showing you have a friend request
+- [x] notification showing you have a friend request
 - [x] confirmation for removing friends
 - [x] in the no friends yet, add rotating messages
 - share app with others and they join - unlock perks
