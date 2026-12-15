@@ -15,9 +15,9 @@
     <div id="auth-screen">
         <div id="auth-box">
             <h2 id="auth-title">Sign In</h2>
-            <input type="email" id="auth-email" placeholder="Email" />
-            <input type="password" id="auth-password" placeholder="Password" />
-            <input type="text" id="auth-username" placeholder="Username" class="hidden" />
+            <input type="email" id="auth-email" placeholder="Email" autocomplete="email" />
+            <input type="password" id="auth-password" placeholder="Password" autocomplete="current-password" />
+            <input type="text" id="auth-username" placeholder="Username" class="hidden" autocomplete="username" />
             <button id="auth-submit">Sign In</button>
             <button id="auth-toggle">No account? Sign Up</button>
             <button id="auth-forgot">Forgot password?</button>
@@ -36,7 +36,7 @@
             <!-- share -->
             <div id="share-modal" class="hidden">
                 <div id="share-panel">
-                    <button id="close-share-modal">✕</button>
+                    <button id="close-share-modal" aria-label="Close share">✕</button>
 
                     <h2>Share Map</h2>
 
@@ -66,6 +66,7 @@
                     <input id="share-link" readonly>
 
                     <button id="copy-share-link">Copy Link</button>
+                    <button id="native-share" class="hidden">Share…</button>
                 </div>
             </div>
 
@@ -80,7 +81,7 @@
         <!-- map -->
         <div class="container">
             <div class="map-header-container">
-                <div id="menu-btn" class="circular-menu" title="Menu">
+                <div id="menu-btn" class="circular-menu" title="Menu" role="button" tabindex="0" aria-label="Menu" aria-haspopup="true">
                     <span></span>
                     <span></span>
                     <span></span>
@@ -125,7 +126,7 @@
     <!-- profile -->
     <div id="profile-modal" class="hidden">
         <div id="profile-panel">
-            <button id="close-profile">✕</button>
+            <button id="close-profile" aria-label="Close profile">✕</button>
             <div id="avatar-section">
                 <div id="avatar-preview">
                     <img id="modal-avatar-img" src="" alt="" class="hidden" />
@@ -162,7 +163,7 @@
     <!-- add friend -->
     <div id="add-friend-modal" class="hidden">
         <div id="add-friend-panel">
-            <button id="close-add-friend">✕</button>
+            <button id="close-add-friend" aria-label="Close friends">✕</button>
             <h2>Friends</h2>
             
             <div id="friend-tabs">

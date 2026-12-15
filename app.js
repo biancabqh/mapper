@@ -253,6 +253,12 @@ if (menuBtn && menuDropdown) {
         e.stopPropagation();
         menuDropdown.classList.toggle('hidden');
     });
+    menuBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            menuDropdown.classList.toggle('hidden');
+        }
+    });
     document.addEventListener('click', (e) => {
         if (e.target !== menuBtn && !menuDropdown.contains(e.target)) {
             menuDropdown.classList.add('hidden');
@@ -917,9 +923,17 @@ class MapTracker {
     }
 
     startTracking() {
+        const onError = (error) => {
+            const el = document.getElementById('coords');
+            if (el && !this.currentMarker) {
+                el.textContent = error.code === error.PERMISSION_DENIED
+                    ? 'Location blocked — allow location to uncover the map'
+                    : 'Location unavailable';
+            }
+        };
         navigator.geolocation.getCurrentPosition(
             (position) => this.centerMapOnLocation(position.coords),
-            (error) => {}
+            onError
         );
 
         this.watchId = navigator.geolocation.watchPosition(
@@ -929,7 +943,7 @@ class MapTracker {
                 this.updateDisplay(latitude, longitude);
                 this.updateCurrentMarker(latitude, longitude);
             },
-            (error) => {},
+            onError,
             { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
         );
     }
@@ -1478,6 +1492,21 @@ document.getElementById('copy-share-link').addEventListener('click', async () =>
         button.textContent = "Copy Link";
     }, 1500);
 });
+
+// native share sheet (phones) when available
+if (navigator.share) {
+    const nativeBtn = document.getElementById('native-share');
+    nativeBtn.classList.remove('hidden');
+    nativeBtn.addEventListener('click', async () => {
+        try {
+            await navigator.share({
+                title: 'My Mapper map',
+                text: 'See where I\'ve been on Mapper — create an account to friend me!',
+                url: document.getElementById('share-link').value
+            });
+        } catch (e) { /* user cancelled */ }
+    });
+}
 
 document.getElementById('close-share-modal').addEventListener('click', () => {
 
