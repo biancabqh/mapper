@@ -1023,3 +1023,5 @@ input:focus {
     background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath d='M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z' fill='%239ed3af'/%3E%3Ccircle cx='256' cy='196' r='72' fill='%23eef7f0'/%3E%3Ccircle cx='256' cy='196' r='30' fill='%231d6a43'/%3E%3C/svg%3E") center / contain no-repeat;
     opacity: 0.9;
 }
+
+#share-header.hidden { display: none; }
