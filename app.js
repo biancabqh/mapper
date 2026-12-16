@@ -41,15 +41,19 @@ async function loadProfile(userId) {
         const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
         
         if (error) {
-            const { error: createError } = await sb.from('profiles').insert({ 
-                id: userId, 
-                username: 'User', 
-                color: '#ffffff' 
+            let pendingUsername = null;
+            try { pendingUsername = localStorage.getItem('mapper-pending-username'); } catch (e) {}
+            const username = pendingUsername || 'User';
+            const { error: createError } = await sb.from('profiles').insert({
+                id: userId,
+                username,
+                color: '#ffffff'
             });
             if (createError) {
                 return null;
             }
-            return { id: userId, username: 'User', color: '#ffffff' };
+            try { localStorage.removeItem('mapper-pending-username'); } catch (e) {}
+            return { id: userId, username, color: '#ffffff' };
         }
         return data;
     } catch (e) {
@@ -130,24 +134,65 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('online', () => { if (tracker) tracker.flushLocationQueue(); });
 
 
-// auth (sign in only)
+// auth
+let isSignUp = false;
+
+document.getElementById('auth-toggle').addEventListener('click', () => {
+    isSignUp = !isSignUp;
+    document.getElementById('auth-title').textContent = isSignUp ? 'Create account' : 'Sign in';
+    document.getElementById('auth-submit').textContent = isSignUp ? 'Create account' : 'Sign in';
+    document.getElementById('auth-toggle').textContent = isSignUp
+        ? 'Have an account? Sign in'
+        : 'No account? Create one';
+    document.getElementById('auth-username-field').classList.toggle('hidden', !isSignUp);
+    document.getElementById('auth-forgot').style.display = isSignUp ? 'none' : '';
+    document.getElementById('auth-password').autocomplete = isSignUp ? 'new-password' : 'current-password';
+    document.getElementById('auth-error').textContent = '';
+});
+
 document.getElementById('auth-submit').addEventListener('click', async () => {
     const email = document.getElementById('auth-email').value.trim();
     const password = document.getElementById('auth-password').value;
+    const username = document.getElementById('auth-username').value.trim();
     const errEl = document.getElementById('auth-error');
     errEl.textContent = '';
 
     if (!email || !password) { errEl.textContent = 'Please enter your email and password.'; return; }
+    if (isSignUp && !username) { errEl.textContent = 'Please choose a username (you can change it later).'; return; }
 
     const submitBtn = document.getElementById('auth-submit');
     submitBtn.disabled = true;
-    submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>Signing in';
+    submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>' +
+        (isSignUp ? 'Creating account' : 'Signing in');
     try {
-        const { error } = await sb.auth.signInWithPassword({ email, password });
-        if (error) { errEl.textContent = error.message; return; }
+        if (isSignUp) {
+            const { data, error } = await sb.auth.signUp({
+                email, password,
+                options: { data: { username } }
+            });
+            if (error) { errEl.textContent = error.message; return; }
+            if (!data.user) { errEl.textContent = 'Check your email to confirm your account, then sign in.'; return; }
+            // keep the chosen username for profile creation, in case email
+            // confirmation means the profile is only made on first sign-in
+            try { localStorage.setItem('mapper-pending-username', username); } catch (e) {}
+            if (!data.session) {
+                errEl.textContent = 'Check your email to confirm your account, then sign in.';
+                return;
+            }
+            const { error: profileError } = await sb.from('profiles')
+                .upsert({ id: data.user.id, username, color: '#ffffff' },
+                        { onConflict: 'id', ignoreDuplicates: true });
+            if (profileError) {
+                errEl.textContent = 'Account created but profile setup failed. Please try signing in.';
+                return;
+            }
+        } else {
+            const { error } = await sb.auth.signInWithPassword({ email, password });
+            if (error) { errEl.textContent = error.message; return; }
+        }
     } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Sign in';
+        submitBtn.textContent = isSignUp ? 'Create account' : 'Sign in';
     }
 });
 
@@ -1655,7 +1700,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // press Enter to submit forms
-['auth-email', 'auth-password'].forEach(id => {
+['auth-email', 'auth-password', 'auth-username'].forEach(id => {
     document.getElementById(id).addEventListener('keydown', (e) => {
         if (e.key === 'Enter') document.getElementById('auth-submit').click();
     });

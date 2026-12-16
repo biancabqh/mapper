@@ -731,6 +731,7 @@ input:focus {
     padding-top: 3rem;
 }
 #auth-box .auth-field { margin-top: 1.375rem; }
+#auth-box .auth-field.hidden { display: none; }
 #auth-box .auth-field label {
     font-size: 0.75rem;
     font-weight: 650;
@@ -759,7 +760,8 @@ input:focus {
     border-color: rgba(255, 255, 255, 0.35);
     border-top-color: #fff;
 }
-#auth-forgot {
+#auth-forgot,
+#auth-toggle {
     background: transparent;
     color: var(--primary);
     min-height: 44px;
@@ -771,7 +773,9 @@ input:focus {
     text-decoration: underline;
     text-underline-offset: 3px;
 }
-#auth-forgot:hover { background: transparent; transform: none; color: var(--primary-hover); }
+#auth-toggle { margin-top: 0; }
+#auth-forgot:hover,
+#auth-toggle:hover { background: transparent; transform: none; color: var(--primary-hover); }
 #auth-error {
     color: var(--danger);
     font-size: var(--text-sm);

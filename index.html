@@ -25,6 +25,10 @@
         <div id="auth-box">
             <p class="auth-brand"><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#f3efe3"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></p>
             <h2 id="auth-title">Sign in</h2>
+            <div class="auth-field hidden" id="auth-username-field">
+                <label for="auth-username">Username</label>
+                <input type="text" id="auth-username" autocomplete="username" />
+            </div>
             <div class="auth-field">
                 <label for="auth-email">Email</label>
                 <input type="email" id="auth-email" autocomplete="email" />
@@ -35,6 +39,7 @@
             </div>
             <button id="auth-submit">Sign in</button>
             <button id="auth-forgot">Forgot password?</button>
+            <button id="auth-toggle">No account? Create one</button>
             <p id="auth-error" role="alert"></p>
         </div>
         <div class="auth-map" aria-hidden="true">
