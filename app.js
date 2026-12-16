@@ -128,24 +128,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
 
-// auth
-let isSignUp = false;
-
-document.getElementById('auth-toggle').addEventListener('click', () => {
-    isSignUp = !isSignUp;
-    document.getElementById('auth-title').textContent = isSignUp ? 'Sign Up' : 'Sign In';
-    document.getElementById('auth-submit').textContent = isSignUp ? 'Sign Up' : 'Sign In';
-    document.getElementById('auth-toggle').textContent = isSignUp
-        ? 'Have an account? Sign In'
-        : 'No account? Sign Up';
-    document.getElementById('auth-username').style.display = isSignUp ? 'block' : 'none';
-    document.getElementById('auth-error').textContent = '';
-});
-
+// auth (sign in only)
 document.getElementById('auth-submit').addEventListener('click', async () => {
     const email = document.getElementById('auth-email').value.trim();
     const password = document.getElementById('auth-password').value;
-    const username = document.getElementById('auth-username').value.trim();
     const errEl = document.getElementById('auth-error');
     errEl.textContent = '';
 
@@ -153,26 +139,13 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
 
     const submitBtn = document.getElementById('auth-submit');
     submitBtn.disabled = true;
-    submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>' +
-        (isSignUp ? 'Creating account' : 'Signing in');
+    submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>Signing in';
     try {
-        if (isSignUp) {
-            if (!username) { errEl.textContent = 'Please choose a username (you can change it later).'; return; }
-            const { data, error } = await sb.auth.signUp({ email, password });
-            if (error) { errEl.textContent = error.message; return; }
-            if (!data.user) { errEl.textContent = 'Check your email to confirm your account, then sign in.'; return; }
-            const { error: profileError } = await sb.from('profiles').insert({ id: data.user.id, username, color: '#ffffff' });
-            if (profileError) {
-                errEl.textContent = 'Account created but profile setup failed. Please try signing in.';
-                return;
-            }
-        } else {
-            const { error } = await sb.auth.signInWithPassword({ email, password });
-            if (error) { errEl.textContent = error.message; return; }
-        }
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) { errEl.textContent = error.message; return; }
     } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = isSignUp ? 'Sign Up' : 'Sign In';
+        submitBtn.textContent = 'Sign In';
     }
 });
 
@@ -1565,7 +1538,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // press Enter to submit forms
-['auth-email', 'auth-password', 'auth-username'].forEach(id => {
+['auth-email', 'auth-password'].forEach(id => {
     document.getElementById(id).addEventListener('keydown', (e) => {
         if (e.key === 'Enter') document.getElementById('auth-submit').click();
     });

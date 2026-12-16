@@ -99,7 +99,6 @@ button:disabled { opacity: 0.55; cursor: default; transform: none; }
 .field-row button:hover { background: var(--primary-hover); }
 
 /* quiet text actions */
-#auth-toggle,
 #auth-forgot {
     background: transparent;
     color: var(--ink-2);
@@ -108,7 +107,6 @@ button:disabled { opacity: 0.55; cursor: default; transform: none; }
     font-size: var(--text-sm);
     font-weight: 500;
 }
-#auth-toggle:hover,
 #auth-forgot:hover { background: var(--surface-soft); }
 #auth-forgot { text-decoration: underline; text-underline-offset: 3px; }
 
