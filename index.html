@@ -170,14 +170,10 @@
                         </span>
                         <span id="timestamps-status" class="sr-only">OFF</span>
                     </div>
-                    <div id="bg-tracking-toggle" class="slider-btn" style="display:none">
-                        <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>Background tracking</span>
-                        <span class="slider-switch">
-                            <input type="checkbox" id="bg-tracking-slider" aria-label="Background tracking" />
-                            <span class="slider-round"></span>
-                        </span>
-                        <span id="bg-tracking-status" class="sr-only">OFF</span>
-                    </div>
+                </div>
+                <div id="zoom-controls" role="group" aria-label="Zoom">
+                    <button type="button" id="zoom-in-btn" aria-label="Zoom in" title="Zoom in">+</button>
+                    <button type="button" id="zoom-out-btn" aria-label="Zoom out" title="Zoom out">−</button>
                 </div>
                 <button type="button" id="recenter-btn" class="is-centered" aria-label="Recenter on my location" title="Recenter on my location" aria-hidden="true" tabindex="-1">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
@@ -262,6 +258,18 @@
                 </div>
             </div>
 
+            <div class="profile-settings">
+                <h3>Settings</h3>
+                <div id="bg-tracking-toggle" class="slider-btn" style="display:none">
+                    <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>Background tracking</span>
+                    <span class="slider-switch">
+                        <input type="checkbox" id="bg-tracking-slider" aria-label="Background tracking" />
+                        <span class="slider-round"></span>
+                    </span>
+                    <span id="bg-tracking-status" class="sr-only">OFF</span>
+                </div>
+            </div>
+
             <button id="logout-btn"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Log out</button>
             <p id="profile-status"></p>
         </div>
@@ -287,16 +295,17 @@
                 <button id="send-friend-request">Send request</button>
                 <p id="friend-status"></p>
 
+            </div>
+
+            <div id="requests-section" class="friend-tab-content">
+                <h3 class="requests-heading">Incoming</h3>
+                <div id="requests-list"></div>
+                <p id="no-requests-message">No pending friend requests</p>
                 <div id="pending-sent-section">
                     <h3>Pending sent</h3>
                     <div id="pending-sent-list"></div>
                     <p id="no-pending-sent-message">No pending requests sent</p>
                 </div>
-            </div>
-
-            <div id="requests-section" class="friend-tab-content">
-                <div id="requests-list"></div>
-                <p id="no-requests-message">No pending friend requests</p>
             </div>
 
             <div id="friends-list-section" class="friend-tab-content">

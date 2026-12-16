@@ -110,6 +110,7 @@ function getContrastColor(hex) {
 }
 
 function updateProfileButton(profile) {
+    if (typeof tracker !== 'undefined' && tracker) tracker.setMarkerProfile(profile);
     const btn = document.getElementById('profile-btn');
     btn.classList.toggle('signed-out', !profile);
     if (!profile) {
@@ -270,6 +271,8 @@ function setMapChrome(signedIn) {
     const nativeBg = signedIn && cap && cap.isNativePlatform && cap.isNativePlatform()
         && cap.Plugins && cap.Plugins.BackgroundGeolocation;
     document.getElementById('bg-tracking-toggle').style.display = nativeBg ? 'flex' : 'none';
+    const settingsEl = document.querySelector('.profile-settings');
+    if (settingsEl) settingsEl.style.display = nativeBg ? '' : 'none';
     if (!signedIn) {
         const badge = document.getElementById('friend-request-badge');
         badge.textContent = '';
@@ -554,7 +557,6 @@ if (bgToggle && bgSlider && bgStatus) {
         bgStatus.textContent = bgSlider.checked ? 'ON' : 'OFF';
         bgToggle.addEventListener('click', async (e) => {
             if (!currentProfile) {
-                menuDropdown.classList.add('hidden');
                 openAuth(false);
                 return;
             }
@@ -592,6 +594,8 @@ document.getElementById('tab-friends-list').addEventListener('click', () => {
 });
 
 function switchFriendTab(tabName) {
+    const panel = document.getElementById('add-friend-panel');
+    const startHeight = panel ? panel.getBoundingClientRect().height : 0;
     document.querySelectorAll('.friend-tab').forEach(tab => tab.classList.remove('active'));
     document.querySelectorAll('.friend-tab-content').forEach(content => content.classList.remove('active'));
     
@@ -604,6 +608,25 @@ function switchFriendTab(tabName) {
     } else if (tabName === 'friends-list') {
         document.getElementById('tab-friends-list').classList.add('active');
         document.getElementById('friends-list-section').classList.add('active');
+    }
+    // resize the sheet to the new tab's content instead of a fixed height
+    if (panel && startHeight && panel.offsetParent !== null) {
+        panel.style.height = 'auto';
+        const endHeight = panel.getBoundingClientRect().height;
+        if (Math.abs(endHeight - startHeight) > 2 &&
+            !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            panel.style.height = `${startHeight}px`;
+            panel.style.overflow = 'hidden';
+            requestAnimationFrame(() => {
+                panel.style.transition = 'height 0.22s ease';
+                panel.style.height = `${endHeight}px`;
+                setTimeout(() => {
+                    panel.style.transition = '';
+                    panel.style.height = 'auto';
+                    panel.style.overflow = '';
+                }, 240);
+            });
+        }
     }
 }
 
@@ -763,7 +786,9 @@ class MapTracker {
         this._maskPadX = 0;
         this._maskPadY = 0;
         this.currentMarker = null;
-        this.customMarkerElement = null;
+        this.markerProfile = null;
+        this._maskOriginLatLng = null;
+        this._maskZoom = null;
         this.visitedLocations = [];
         this.friendsLocations = {}; // {friendId: {color, locations: []}}
         this.maskCanvas = null;
@@ -800,8 +825,13 @@ class MapTracker {
 
     setupMap() {
         try {
-            this.map = L.map('map', { zoomControl: false }).setView([20, 0], 2);
-            L.control.zoom({ position: 'topright' }).addTo(this.map);
+            // worldCopyJump keeps centre/markers/fog in one world copy when
+            // dragging around the globe, instead of drifting apart
+            this.map = L.map('map', { zoomControl: false, worldCopyJump: true }).setView([20, 0], 2);
+            const fogPane = this.map.createPane('fogPane');
+            fogPane.style.zIndex = 450; // above tiles/overlay, below markers (600)
+            fogPane.style.pointerEvents = 'none';
+            this.setupZoomButtons();
             this.map.attributionControl.setPrefix(false);
             
             L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
@@ -815,49 +845,24 @@ class MapTracker {
             // map instead of repainting it every frame; redraw once at rest
             // (or sooner if a long pan is about to outrun the padding).
             // During animated zoom, scale it with Leaflet's own transition.
-            this.map.on('movestart', () => {
-                if (!this._zoomAnimating) {
-                    this._panRefLatLng = this.map.getCenter();
-                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
-                }
-            });
             this.map.on('move', () => {
-                this.updateCustomMarkerPosition();
                 this.positionTooltip();
                 this.updateRecenterButton();
-                if (this._zoomAnimating || !this.maskCanvas) return;
-                if (!this._panRefLatLng) {
-                    this._panRefLatLng = this.map.getCenter();
-                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
-                }
-                const refPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
-                const dx = refPoint.x - this._panRefPoint.x;
-                const dy = refPoint.y - this._panRefPoint.y;
-                if (Math.abs(dx) > this._maskPadX * 0.6 || Math.abs(dy) > this._maskPadY * 0.6) {
-                    this.maskCanvas.style.transition = 'none';
-                    this.maskCanvas.style.transform = '';
+                if (this._zoomAnimating || !this.maskCanvas || !this._maskOriginLatLng) return;
+                const origin = this.map.latLngToContainerPoint(this._maskOriginLatLng);
+                if (origin.x > -this._maskPadX * 0.25 || origin.y > -this._maskPadY * 0.25 ||
+                    origin.x < -this._maskPadX * 1.75 || origin.y < -this._maskPadY * 1.75) {
                     this.updateMask();
-                    this._panRefLatLng = this.map.getCenter();
-                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
-                } else {
-                    this.maskCanvas.style.transition = 'none';
-                    this.maskCanvas.style.transform = `translate(${dx}px, ${dy}px)`;
                 }
             });
             this.map.on('moveend', () => {
-                this.updateCustomMarkerPosition();
                 this.positionTooltip();
                 this.updateRecenterButton();
+                this.updateZoomButtons();
                 if (this._zoomAnimating) return;
-                this._panRefLatLng = null;
-                if (this.maskCanvas) {
-                    this.maskCanvas.style.transition = 'none';
-                    this.maskCanvas.style.transform = '';
-                }
                 this.updateMask(0.75);
             });
             this.map.on('resize', () => {
-                this.updateCustomMarkerPosition();
                 this.positionTooltip();
                 this.updateRecenterButton();
                 if (!this._zoomAnimating) this.updateMask(0.75);
@@ -865,58 +870,37 @@ class MapTracker {
             this.map.on('zoomstart', () => {
                 this._zoomStartZoom = this.map.getZoom();
                 this._zoomAnimating = true;
-                this._panRefLatLng = null;
                 if (this._maskFrame) {
                     cancelAnimationFrame(this._maskFrame);
                     this._maskFrame = null;
                 }
             });
             this.map.on('zoomanim', (e) => {
-                if (!this.maskCanvas) return;
+                if (!this.maskCanvas || !this._maskOriginLatLng) return;
                 this._zoomAnimating = true;
-                const scale = Math.pow(2, e.zoom - (this._zoomStartZoom ?? this.map.getZoom()));
+                const scale = Math.pow(2, e.zoom - (this._maskZoom ?? this.map.getZoom()));
                 if (scale < 1) {
                     // A multi-level zoom-out needs more padding than the
                     // usual 75% or the shrinking canvas exposes its edges.
                     const neededPad = Math.min(1.6, (1 / scale - 1) / 2 + 0.05);
                     if (neededPad > (this._maskPadFraction || 0.75) + 0.01) {
-                        this.maskCanvas.style.transition = 'none';
-                        this.maskCanvas.style.transform = '';
                         this.updateMask(neededPad);
                     }
                 }
+                const offset = this.map._latLngToNewLayerPoint(this._maskOriginLatLng, e.zoom, e.center);
+                this.maskCanvas.style.transition = 'transform 0.25s cubic-bezier(0, 0, 0.25, 1)';
+                L.DomUtil.setTransform(this.maskCanvas, offset, scale);
                 const center = this.map.latLngToContainerPoint(e.center);
-                const origin = `${center.x + this._maskPadX}px ${center.y + this._maskPadY}px`;
-                const transition = 'transform 0.25s cubic-bezier(0, 0, 0.25, 1)';
-                this.maskCanvas.style.transition = transition;
-                this.maskCanvas.style.transformOrigin = origin;
-                this.maskCanvas.style.transform = `scale(${scale})`;
-                if (this.customMarkerElement && this.currentMarker) {
-                    const marker = this.map.latLngToContainerPoint(this.currentMarker.getLatLng());
-                    this.customMarkerElement.style.transition =
-                        'left 0.25s cubic-bezier(0, 0, 0.25, 1), top 0.25s cubic-bezier(0, 0, 0.25, 1)';
-                    this.customMarkerElement.style.left = `${center.x + (marker.x - center.x) * scale}px`;
-                    this.customMarkerElement.style.top = `${center.y + (marker.y - center.y) * scale}px`;
-                    this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
-                }
-                this.positionTooltip({ center, scale, animate: true });
+                this.positionTooltip({ center, scale: Math.pow(2, e.zoom - (this._zoomStartZoom ?? e.zoom)), animate: true });
             });
             this.map.on('zoomend', () => {
-                if (this.maskCanvas) {
-                    this.maskCanvas.style.transition = 'none';
-                    this.maskCanvas.style.transform = '';
-                }
-                if (this.customMarkerElement) {
-                    this.customMarkerElement.style.transition = 'none';
-                    this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
-                }
                 const tooltip = document.getElementById('friend-tooltip');
                 if (tooltip) tooltip.style.transition = 'none';
                 this._zoomAnimating = false;
                 this.updateMask(0.75);
-                this.updateCustomMarkerPosition();
                 this.positionTooltip();
                 this.updateRecenterButton();
+                this.updateZoomButtons();
             });
             
             setTimeout(() => {
@@ -932,17 +916,15 @@ class MapTracker {
         const mapContainer = document.getElementById('map');
         this.maskCanvas = document.createElement('canvas');
         this.maskCanvas.id = 'location-mask';
+        this.maskCanvas.className = 'leaflet-zoom-animated';
         this.maskCanvas.style.cssText = `
             position: absolute; top: 0; left: 0;
-            pointer-events: none; z-index: 400;
+            pointer-events: none;
             will-change: transform;
         `;
-        mapContainer.appendChild(this.maskCanvas);
-        
-        // custom marker
-        this.customMarkerElement = document.createElement('div');
-        this.customMarkerElement.id = 'custom-location-marker';
-        mapContainer.appendChild(this.customMarkerElement);
+        // Inside a Leaflet pane, so pan / pinch / inertia move the fog and
+        // uncovered circles with the tiles exactly, with no manual sync.
+        this.map.getPane('fogPane').appendChild(this.maskCanvas);
 
         mapContainer.addEventListener('mousemove', (e) => {
         const showFriendsSlider = document.getElementById('show-friends-slider');
@@ -1073,10 +1055,16 @@ class MapTracker {
             this.circleCanvas.width = width;
             this.circleCanvas.height = height;
         }
-        this.maskCanvas.style.left = `${-padX}px`;
-        this.maskCanvas.style.top = `${-padY}px`;
         this.maskCanvas.style.width = `${width}px`;
         this.maskCanvas.style.height = `${height}px`;
+        // Anchor the canvas in layer coordinates: its top-left is a fixed
+        // map location, so Leaflet moves it with the tiles on pan/pinch.
+        this._maskOriginLatLng = this.map.containerPointToLatLng(L.point(-padX, -padY));
+        this._maskZoom = this.map.getZoom();
+        const origin = this.map.latLngToLayerPoint(this._maskOriginLatLng);
+        this._maskOriginLayerPoint = origin;
+        this.maskCanvas.style.transition = 'none';
+        L.DomUtil.setTransform(this.maskCanvas, origin, 1);
 
         const ctx = this.maskCanvas.getContext('2d');
         const circleCtx = this.circleCanvas.getContext('2d');
@@ -1090,17 +1078,17 @@ class MapTracker {
         // viewport, so calculate it once and cull/batch every circle.
         const radiusM = 500;
         const center = this.map.getCenter();
-        const centerPoint = this.map.latLngToContainerPoint(center);
-        const radiusPoint = this.map.latLngToContainerPoint(
+        const centerPoint = this.map.latLngToLayerPoint(center);
+        const radiusPoint = this.map.latLngToLayerPoint(
             L.latLng(center.lat + radiusM / 111320, center.lng));
         const pixelRadius = Math.max(1, Math.abs(radiusPoint.y - centerPoint.y));
         const drawCircles = (targetCtx, locations) => {
             targetCtx.beginPath();
             for (const location of locations) {
                 const ll = location.latlng || location;
-                const point = this.map.latLngToContainerPoint(ll);
-                const x = point.x + padX;
-                const y = point.y + padY;
+                const point = this.map.latLngToLayerPoint(ll);
+                const x = point.x - origin.x;
+                const y = point.y - origin.y;
                 if (x < -pixelRadius || y < -pixelRadius ||
                     x > width + pixelRadius || y > height + pixelRadius) continue;
                 targetCtx.moveTo(x + pixelRadius, y);
@@ -1330,7 +1318,7 @@ class MapTracker {
         try {
             this.bgWatcherId = await plugin.addWatcher(
                 {
-                    backgroundMessage: 'Mapper is uncovering the map. Pause in Map layers.',
+                    backgroundMessage: 'Mapper is uncovering the map. Pause in Profile settings.',
                     backgroundTitle: 'Mapper',
                     requestPermissions: true,
                     stale: false,
@@ -1470,7 +1458,6 @@ class MapTracker {
         this.stopGuestLocation();
         if (this.currentMarker && this.map) this.map.removeLayer(this.currentMarker);
         this.currentMarker = null;
-        if (this.customMarkerElement) this.customMarkerElement.style.display = 'none';
         document.getElementById('coords').textContent = 'Tap to show your location';
         this.hideTooltip();
         this.updateRecenterButton();
@@ -1510,29 +1497,71 @@ class MapTracker {
         btn.tabIndex = centered ? -1 : 0;
     }
 
+    setMarkerProfile(profile) {
+        this.markerProfile = profile || null;
+        if (this.currentMarker) this.currentMarker.setIcon(this.locationIcon());
+    }
+
+    locationIcon() {
+        const profile = this.markerProfile;
+        const color = /^#[0-9a-f]{6}$/i.test(profile?.color || '') ? profile.color : '#1d6a43';
+        let inner;
+        if (profile?.avatar_url) {
+            const src = String(profile.avatar_url).replace(/"/g, '%22');
+            inner = `<img src="${src}" alt="" draggable="false" />`;
+        } else if (profile?.username) {
+            const initial = profile.username.trim().charAt(0).toUpperCase() || '?';
+            inner = `<span style="background:${color};color:${getContrastColor(color)}">${initial}</span>`;
+        } else {
+            inner = `<span class="location-pointer-dot"></span>`;
+        }
+        return L.divIcon({
+            className: 'location-pointer-icon',
+            html: `<div class="location-pointer" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face">${inner}</span></div>`,
+            iconSize: [42, 42],
+            iconAnchor: [21, 21],
+        });
+    }
+
+    setupZoomButtons() {
+        const inBtn = document.getElementById('zoom-in-btn');
+        const outBtn = document.getElementById('zoom-out-btn');
+        if (inBtn) inBtn.addEventListener('click', () => this.map && this.map.zoomIn());
+        if (outBtn) outBtn.addEventListener('click', () => this.map && this.map.zoomOut());
+        this.updateZoomButtons();
+    }
+
+    updateZoomButtons() {
+        if (!this.map) return;
+        const inBtn = document.getElementById('zoom-in-btn');
+        const outBtn = document.getElementById('zoom-out-btn');
+        if (inBtn) inBtn.disabled = this.map.getZoom() >= this.map.getMaxZoom();
+        if (outBtn) outBtn.disabled = this.map.getZoom() <= this.map.getMinZoom();
+    }
+
     updateCurrentMarker(lat, lon) {
         if (!this.map) return;
         if (this.currentMarker) {
             this.currentMarker.setLatLng([lat, lon]);
         } else {
-            this.currentMarker = L.circleMarker([lat, lon], {
-                radius: 8,
-                fillColor: '#000',
-                color: '#fff',
-                weight: 3,
-                opacity: 1,
-                fillOpacity: 0.8
+            // One marker only, in Leaflet's marker pane above the fog:
+            // Leaflet anchors it to the map through pan/zoom/hold, and the
+            // face is the person's profile picture (or initial).
+            this.currentMarker = L.marker([lat, lon], {
+                icon: this.locationIcon(),
+                keyboard: false,
+                title: 'Your location',
             }).addTo(this.map);
 
-            // DEBUG
+            // DEBUG: Shift+drag the dot to test dots appearing (desktop)
             let isDragging = false;
             this.currentMarker.on('mousedown', (e) => {
                 if (this.userId && e.originalEvent.shiftKey) {
                     isDragging = true;
-                    L.DomEvent.preventDefault(e);
+                    this.map.dragging.disable();
+                    L.DomEvent.preventDefault(e.originalEvent);
                 }
             });
-
             this.map.on('mousemove', (e) => {
                 if (isDragging) {
                     this.currentMarker.setLatLng(e.latlng);
@@ -1540,29 +1569,13 @@ class MapTracker {
                     this.addVisitedLocation(e.latlng.lat, e.latlng.lng);
                 }
             });
-            this.map.on('mouseup', () => { isDragging = false; });
+            this.map.on('mouseup', () => {
+                if (isDragging) this.map.dragging.enable();
+                isDragging = false;
+            });
             // END DEBUG
         }
-        
-        this.updateCustomMarkerPosition();
         this.updateRecenterButton();
-    }
-
-    updateCustomMarkerPosition() {
-        if (!this.currentMarker || !this.customMarkerElement) return;
-        
-        const latlng = this.currentMarker.getLatLng();
-        const point = this.map.latLngToContainerPoint(latlng);
-        
-        this.customMarkerElement.style.left = point.x + 'px';
-        this.customMarkerElement.style.top = point.y + 'px';
-        this.customMarkerElement.style.display = 'block';
-        
-        const zoom = this.map.getZoom();
-        const scale = Math.pow(1.1, zoom - 15);
-        this.customMarkerElement.style.width = (16 * scale) + 'px';
-        this.customMarkerElement.style.height = (16 * scale) + 'px';
-        this.customMarkerElement.style.borderWidth = (3 * scale) + 'px';
     }
 
     updateDisplay(lat, lon) {
