@@ -78,3 +78,42 @@ App updates
 - https://docs.expo.dev/get-started/start-developing/
 - https://expo.dev/get-started?account_type=personal&from=signup
 - run `npx expo start` to start a server
+--------------
+
+## Install as an app
+
+**PWA (no build):** open Mapper in your phone browser and choose
+"Add to Home Screen" (Safari: Share → Add to Home Screen; Chrome: ⋮ →
+Install app). It installs with an icon and opens full-screen. The service
+worker caches only the app shell for offline opening; your locations,
+friends and sign-in always come from Supabase over the network.
+
+**iOS .ipa via Sideloadly (free Apple ID):**
+
+1. Push this repo to GitHub.
+2. On GitHub: **Actions** tab → **Build unsigned iOS .ipa (for
+   Sideloadly)** → **Run workflow**. It builds on a macOS runner with code
+   signing disabled (no paid developer account needed).
+3. When it finishes, download the **Mapper-unsigned-ipa** artifact and
+   unzip it to get `Mapper-unsigned.ipa`.
+4. On a computer with [Sideloadly](https://sideloadly.io) installed,
+   connect your iPhone, drag in the `.ipa`, sign in with your free Apple
+   ID, and click Start. On the phone, trust the developer profile under
+   Settings → General → VPN & Device Management.
+5. Free-Apple-ID signing **expires after 7 days** — the app stops opening
+   until you re-sideload it (same steps; your data is in Supabase, so
+   nothing is lost). A paid Apple Developer account ($99/year) removes the
+   7-day limit via TestFlight/App Store signing instead.
+
+Notes:
+- The native shell is Capacitor (`capacitor.config.json`, app id
+  `com.biancabqh.mapper`); `npm run build:www` copies the static site into
+  `www/`, and the `ios/` Xcode project is committed. On a Mac you can also
+  build locally: `npm install && npm run cap:sync && npx cap open ios`,
+  then Run/archive in Xcode.
+- Sign-in is email/password through Supabase, which works in the native
+  shell as-is. Password-reset emails link back to the web version; if you
+  add OAuth/social login later, add the app's URL scheme
+  (`com.biancabqh.mapper://`) to Supabase Auth redirect URLs.
+- Location permission text is set in `ios/App/App/Info.plist`
+  (`NSLocationWhenInUseUsageDescription`).
