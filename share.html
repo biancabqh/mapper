@@ -25,62 +25,15 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-    <style>
-        #share-header {
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            z-index: 1000;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 1rem;
-            padding: 0.6rem 1rem;
-            background: rgba(255, 255, 255, 0.94);
-            box-shadow: 0 1px 8px rgba(0,0,0,0.12);
-            box-sizing: border-box;
-            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-        }
-        #share-title { font-weight: 600; color: #14532d; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .leaflet-top { top: 3.6rem; }
-        #share-cta {
-            background: #2e7d52;
-            color: white;
-            display: inline-flex;
-            align-items: center;
-            min-height: 44px;
-            box-sizing: border-box;
-            padding: 0.5rem 1rem;
-            border-radius: 999px;
-            font-weight: 600;
-            box-shadow: 0 2px 8px rgba(20,83,45,0.25);
-            text-decoration: none;
-            white-space: nowrap;
-        }
-        #share-message {
-            position: fixed;
-            inset: 0;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 1rem;
-            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            text-align: center;
-            padding: 1rem;
-        }
-    </style>
 </head>
 
-<body>
+<body class="share-page">
 
     <div id="share-header" class="hidden">
         <span id="share-title">Shared Map</span>
         <a id="share-cta" href="./">Create your own map</a>
     </div>
-    <div id="map"
-         style="width:100vw;height:100vh;"></div>
+    <div id="map"></div>
     <div id="share-message" class="hidden"></div>
 
     <script>
@@ -146,7 +99,7 @@
             const color = profile?.color || '#64aa82';
             document.title = `${username}'s map`;
             document.getElementById('share-title').textContent =
-                `${username}'s map — create an account to friend them and share yours!`;
+                `${username}'s map`;
             document.getElementById('share-header').classList.remove('hidden');
 
             // paginate like the main app so 1000+ locations all show
