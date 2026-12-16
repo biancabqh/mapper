@@ -23,6 +23,10 @@
     <!-- auth (logged out) -->
     <div id="auth-screen">
         <div id="auth-box">
+            <button type="button" id="auth-back" aria-label="Back to map">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                <span>Back</span>
+            </button>
             <p class="auth-brand"><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#f3efe3"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></p>
             <h2 id="auth-title">Sign in</h2>
             <div class="auth-field hidden" id="auth-username-field">
@@ -37,9 +41,10 @@
                 <label for="auth-password" id="auth-password-label">Password</label>
                 <input type="password" id="auth-password" autocomplete="current-password" />
             </div>
-            <button id="auth-submit">Sign in</button>
-            <button id="auth-forgot">Forgot password?</button>
-            <button id="auth-toggle">No account? Create one</button>
+            <button type="button" id="auth-submit">Sign in</button>
+            <button type="button" id="auth-cancel" class="hidden">Cancel</button>
+            <button type="button" id="auth-forgot">Forgot password?</button>
+            <button type="button" id="auth-toggle">No account? Create one</button>
             <p id="auth-error" role="alert"></p>
         </div>
         <div class="auth-map" aria-hidden="true">
@@ -174,11 +179,14 @@
                         <span id="bg-tracking-status" class="sr-only">OFF</span>
                     </div>
                 </div>
+                <button type="button" id="recenter-btn" class="is-centered" aria-label="Recenter on my location" title="Recenter on my location" aria-hidden="true" tabindex="-1">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+                </button>
             </div>
 
-            <div class="info">
+            <div class="info" id="location-info" role="button" tabindex="0" aria-label="Show my location">
                 <span class="info-pin" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
-                <p><span class="info-label">Current location</span><span id="coords">Finding your location…</span></p>
+                <p><span class="info-label">Current location</span><span id="coords">Tap to show your location</span></p>
             </div>
         </div>
     </div>

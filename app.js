@@ -21,8 +21,11 @@ function showRecoveryForm() {
     document.getElementById('auth-password').autocomplete = 'new-password';
     document.getElementById('auth-password').value = '';
     document.getElementById('auth-submit').textContent = 'Set password';
+    document.getElementById('auth-back').classList.add('hidden');
+    document.getElementById('auth-cancel').classList.remove('hidden');
     document.getElementById('auth-forgot').style.display = 'none';
     document.getElementById('auth-toggle').style.display = 'none';
+    document.getElementById('auth-error').style.color = '';
     document.getElementById('auth-error').textContent = '';
     document.getElementById('auth-screen').style.display = 'flex';
 }
@@ -31,6 +34,8 @@ function showExpiredRecoveryLink() {
     recoveryPending = false;
     isRecovery = false;
     clearAuthHash();
+    document.getElementById('auth-back').classList.remove('hidden');
+    document.getElementById('auth-cancel').classList.add('hidden');
     document.getElementById('auth-screen').style.display = 'flex';
     document.getElementById('auth-error').textContent =
         'That reset link has expired or was already used. Enter your email and tap Forgot password for a new one.';
@@ -108,6 +113,8 @@ function updateProfileButton(profile) {
     const btn = document.getElementById('profile-btn');
     btn.classList.toggle('signed-out', !profile);
     if (!profile) {
+        btn.title = 'Sign in';
+        btn.setAttribute('aria-label', 'Sign in');
         btn.style.display = 'flex';
         btn.style.background = '#1d6a43';
         btn.style.color = '#fff';
@@ -118,6 +125,8 @@ function updateProfileButton(profile) {
         initials.style.display = 'block';
         return;
     }
+    btn.title = 'Profile';
+    btn.setAttribute('aria-label', 'Profile');
     btn.style.display = 'flex';
     const img = document.getElementById('profile-avatar');
     const initials = document.getElementById('profile-initials');
@@ -143,23 +152,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         data: { session }
     } = await sb.auth.getSession();
 
-    tracker = new MapTracker(null, '#ffffff');
+    tracker = new MapTracker(session && !recoveryPending ? session.user.id : null, '#ffffff');
     currentProfile = null;
     updateProfileButton(null);
+    document.getElementById('app-screen').style.display = 'flex';
 
     if (recoveryPending && session) {
         // arrived from a password-reset link: set a new password first
-        document.getElementById('app-screen').style.display = 'flex';
+        setMapChrome(false);
         showRecoveryForm();
     } else if (recoveryPending || recoveryLinkError) {
         // expired / already-used reset link
-        document.getElementById('app-screen').style.display = 'flex';
+        setMapChrome(false);
         showExpiredRecoveryLink();
     } else if (session) {
         document.getElementById('auth-screen').style.display = 'none';
-        document.getElementById('app-screen').style.display = 'flex';
-
-        tracker.userId = session.user.id;
+        setMapChrome(true);
 
         currentProfile = await loadProfile(session.user.id);
 
@@ -169,10 +177,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateProfileButton(currentProfile);
         updateFriendRequestBadge();
+        tracker.startTracking();
         tracker.startBackgroundTracking();
     } else {
         document.getElementById('auth-screen').style.display = 'none';
-        document.getElementById('app-screen').style.display = 'flex';
+        setMapChrome(false);
     }
     window.addEventListener('online', () => { if (tracker) tracker.flushLocationQueue(); });
 
@@ -180,18 +189,101 @@ document.addEventListener('DOMContentLoaded', async () => {
 // auth
 let isSignUp = false;
 
-document.getElementById('auth-toggle').addEventListener('click', () => {
-    isSignUp = !isSignUp;
+function setAuthMode(signUp) {
+    isSignUp = signUp;
     document.getElementById('auth-title').textContent = isSignUp ? 'Create account' : 'Sign in';
+    document.getElementById('auth-submit').disabled = false;
     document.getElementById('auth-submit').textContent = isSignUp ? 'Create account' : 'Sign in';
     document.getElementById('auth-toggle').textContent = isSignUp
         ? 'Have an account? Sign in'
         : 'No account? Create one';
     document.getElementById('auth-username-field').classList.toggle('hidden', !isSignUp);
+    document.getElementById('auth-email-field').classList.remove('hidden');
+    document.getElementById('auth-password-label').textContent = 'Password';
+    document.getElementById('auth-back').classList.remove('hidden');
+    document.getElementById('auth-cancel').classList.add('hidden');
     document.getElementById('auth-forgot').style.display = isSignUp ? 'none' : '';
+    document.getElementById('auth-toggle').style.display = '';
     document.getElementById('auth-password').autocomplete = isSignUp ? 'new-password' : 'current-password';
+    document.getElementById('auth-error').style.color = '';
     document.getElementById('auth-error').textContent = '';
-});
+}
+
+function openAuth(signUp = false) {
+    if (isRecovery) return;
+    setAuthMode(signUp);
+    document.getElementById('app-screen').style.display = 'flex';
+    document.getElementById('auth-screen').style.display = 'flex';
+}
+
+function showGuestMap() {
+    if (isRecovery) return;
+    setAuthMode(false);
+    document.getElementById('auth-screen').style.display = 'none';
+    document.getElementById('app-screen').style.display = 'flex';
+    setMapChrome(false);
+    if (tracker) {
+        tracker.showGuestLocationIfGranted();
+        if (tracker.map) setTimeout(() => tracker.map.invalidateSize(), 50);
+    }
+}
+
+async function cancelRecovery() {
+    if (!isRecovery && !recoveryPending) return;
+    const cancelBtn = document.getElementById('auth-cancel');
+    cancelBtn.disabled = true;
+    recoveryPending = false;
+    isRecovery = false;
+    clearAuthHash();
+    if (tracker) {
+        tracker.userId = null;
+        tracker.visitedLocations = [];
+        tracker.friendsLocations = {};
+        tracker._lastTrackedLocation = null;
+        tracker.stopForegroundTracking();
+        await tracker.stopBackgroundTracking();
+        tracker.updateMask();
+    }
+    currentProfile = null;
+    updateProfileButton(null);
+    setMapChrome(false);
+    try {
+        await sb.auth.signOut();
+    } finally {
+        cancelBtn.disabled = false;
+        document.getElementById('auth-password').value = '';
+        setAuthMode(false);
+        document.getElementById('app-screen').style.display = 'flex';
+        document.getElementById('auth-screen').style.display = 'flex';
+    }
+}
+
+function setMapChrome(signedIn) {
+    // Friends/Share stay visible for guests; tapping them routes to auth.
+    document.getElementById('add-friend-btn').style.display = 'inline-flex';
+    document.getElementById('share-map-btn').style.display = 'inline-flex';
+    document.getElementById('menu-btn').style.display = 'flex';
+    document.getElementById('heatmap-toggle').style.display = 'flex';
+    document.getElementById('show-friends-toggle').style.display = 'flex';
+    document.getElementById('timestamps-toggle').style.display = 'flex';
+    const cap = window.Capacitor;
+    const nativeBg = signedIn && cap && cap.isNativePlatform && cap.isNativePlatform()
+        && cap.Plugins && cap.Plugins.BackgroundGeolocation;
+    document.getElementById('bg-tracking-toggle').style.display = nativeBg ? 'flex' : 'none';
+    if (!signedIn) {
+        const badge = document.getElementById('friend-request-badge');
+        badge.textContent = '';
+        badge.classList.add('hidden');
+    }
+}
+
+window.setMapperChrome = setMapChrome;
+window.openMapperAuth = openAuth;
+window.showMapperGuestMap = showGuestMap;
+window.cancelMapperRecovery = cancelRecovery;
+document.getElementById('auth-back').addEventListener('click', showGuestMap);
+document.getElementById('auth-cancel').addEventListener('click', cancelRecovery);
+document.getElementById('auth-toggle').addEventListener('click', () => setAuthMode(!isSignUp));
 
 document.getElementById('auth-submit').addEventListener('click', async () => {
     if (isRecovery) {
@@ -287,12 +379,21 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('profile-modal').style.display = 'none';
     document.getElementById('auth-screen').style.display = 'none';
     if (tracker) {
+        tracker.stopForegroundTracking();
         await tracker.stopBackgroundTracking();
+        tracker.userId = null;
         tracker.visitedLocations = [];
+        tracker.friendsLocations = {};
         tracker._lastTrackedLocation = null;
+        tracker.setColor('#ffffff');
         tracker.updateMask();
     }
+    currentProfile = null;
+    updateProfileButton(null);
+    setMapChrome(false);
     await sb.auth.signOut();
+    setMapChrome(false);
+    if (tracker) tracker.showGuestLocationIfGranted();
 });
 
 function openProfileModal() {
@@ -331,8 +432,26 @@ document.getElementById('profile-btn').addEventListener('click', () => {
     if (currentProfile) {
         openProfileModal();
     } else {
-        document.getElementById('auth-screen').style.display = 'flex';
+        openAuth(false);
     }
+});
+
+const locationInfo = document.getElementById('location-info');
+function handleLocationInfo() {
+    if (!tracker) return;
+    if (tracker.currentMarker) tracker.recenterOnLocation();
+    else if (tracker.userId) tracker.startTracking();
+    else tracker.requestGuestLocation();
+}
+locationInfo.addEventListener('click', handleLocationInfo);
+locationInfo.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handleLocationInfo();
+    }
+});
+document.getElementById('recenter-btn').addEventListener('click', () => {
+    if (tracker) tracker.recenterOnLocation();
 });
 
 document.getElementById('close-profile').addEventListener('click', () => {
@@ -385,6 +504,14 @@ const showFriendsSlider = document.getElementById('show-friends-slider');
 const showFriendsStatus = document.getElementById('show-friends-status');
 if (showFriendsToggle && showFriendsSlider && showFriendsStatus) {
     showFriendsToggle.addEventListener('click', async (e) => {
+        if (!currentProfile) {
+            showFriendsSlider.checked = false;
+            showFriendsEnabled = false;
+            showFriendsStatus.textContent = 'OFF';
+            menuDropdown.classList.add('hidden');
+            openAuth(false);
+            return;
+        }
         if (e.target !== showFriendsSlider) showFriendsSlider.checked = !showFriendsSlider.checked;
         showFriendsEnabled = showFriendsSlider.checked;
         showFriendsStatus.textContent = showFriendsEnabled ? 'ON' : 'OFF';
@@ -422,10 +549,15 @@ if (bgToggle && bgSlider && bgStatus) {
     const native = cap && cap.isNativePlatform && cap.isNativePlatform()
         && cap.Plugins && cap.Plugins.BackgroundGeolocation;
     if (native) {
-        bgToggle.style.display = 'flex';
+        bgToggle.style.display = currentProfile ? 'flex' : 'none';
         bgSlider.checked = localStorage.getItem('mapper-bg-tracking') !== 'off';
         bgStatus.textContent = bgSlider.checked ? 'ON' : 'OFF';
         bgToggle.addEventListener('click', async (e) => {
+            if (!currentProfile) {
+                menuDropdown.classList.add('hidden');
+                openAuth(false);
+                return;
+            }
             if (e.target !== bgSlider) bgSlider.checked = !bgSlider.checked;
             bgStatus.textContent = bgSlider.checked ? 'ON' : 'OFF';
             localStorage.setItem('mapper-bg-tracking', bgSlider.checked ? 'on' : 'off');
@@ -440,6 +572,8 @@ if (bgToggle && bgSlider && bgStatus) {
 document.getElementById('add-friend-btn').addEventListener('click', async () => {
     if (currentProfile) {
         await openFriendsModal();
+    } else {
+        openAuth(false);
     }
 });
 
@@ -518,8 +652,8 @@ document.getElementById('auth-screen').addEventListener('click', (e) => {
             Math.pow(endPos.x - authScreenClickPos.x, 2) + 
             Math.pow(endPos.y - authScreenClickPos.y, 2)
         );
-        if (distance < 5) {
-            document.getElementById('auth-screen').style.display = 'none';
+        if (distance < 5 && !isRecovery) {
+            showGuestMap();
         }
     }
 });
@@ -623,6 +757,11 @@ class MapTracker {
         this.color = color || '#ffffff';
         this.map = null;
         this.watchId = null;
+        this.guestWatchId = null;
+        this._guestLocationRequested = false;
+        this._zoomAnimating = false;
+        this._maskPadX = 0;
+        this._maskPadY = 0;
         this.currentMarker = null;
         this.customMarkerElement = null;
         this.visitedLocations = [];
@@ -641,18 +780,11 @@ class MapTracker {
             await new Promise(resolve => setTimeout(resolve, 100));
             this.setupMap();
             await this.loadLocationsFromDB();
-            this.startTracking();
+            if (this.userId) this.startTracking();
+            else if (this._guestLocationWhenReady) this.requestGuestLocation();
+            else if (!recoveryPending) this.showGuestLocationIfGranted();
         } finally {
             document.getElementById('map-loading').style.display = 'none';
-
-            if (this.userId) {
-                document.getElementById('add-friend-btn').style.display = 'inline-flex';
-                document.getElementById('share-map-btn').style.display = 'inline-flex';
-                document.getElementById('show-friends-toggle').style.display = 'flex';
-                document.getElementById('heatmap-toggle').style.display = 'flex';
-                document.getElementById('timestamps-toggle').style.display = 'flex';
-                document.getElementById('menu-btn').style.display = 'flex';
-            }
         }
     }
 
@@ -678,40 +810,113 @@ class MapTracker {
             }).addTo(this.map);
 
             this.createMaskOverlay();
-            // redraw during the move (throttled to one frame) so circles follow the map smoothly
-            this.map.on('move zoom moveend zoomend resize', () => {
-                if (this._maskFrame) return;
-                this._maskFrame = requestAnimationFrame(() => {
-                    this._maskFrame = null;
-                    this.updateMask();
-                });
+            this.updateMask();
+            // During pans, translate the oversized fog/bubble canvas with the
+            // map instead of repainting it every frame; redraw once at rest
+            // (or sooner if a long pan is about to outrun the padding).
+            // During animated zoom, scale it with Leaflet's own transition.
+            this.map.on('movestart', () => {
+                if (!this._zoomAnimating) {
+                    this._panRefLatLng = this.map.getCenter();
+                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
+                }
             });
-            this.map.on('zoom', () => this.updateCustomMarkerPosition());
-            this.map.on('move', () => this.updateCustomMarkerPosition());
-            // Leaflet fires zoomanim (not zoom) per frame during animated
-            // zoom; scale the overlay with the tiles so circles and the
-            // location dot track instead of jumping at zoomend.
-            this.map.on('zoomstart', () => { this._zoomStartZoom = this.map.getZoom(); });
+            this.map.on('move', () => {
+                this.updateCustomMarkerPosition();
+                this.positionTooltip();
+                this.updateRecenterButton();
+                if (this._zoomAnimating || !this.maskCanvas) return;
+                if (!this._panRefLatLng) {
+                    this._panRefLatLng = this.map.getCenter();
+                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
+                }
+                const refPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
+                const dx = refPoint.x - this._panRefPoint.x;
+                const dy = refPoint.y - this._panRefPoint.y;
+                if (Math.abs(dx) > this._maskPadX * 0.6 || Math.abs(dy) > this._maskPadY * 0.6) {
+                    this.maskCanvas.style.transition = 'none';
+                    this.maskCanvas.style.transform = '';
+                    this.updateMask();
+                    this._panRefLatLng = this.map.getCenter();
+                    this._panRefPoint = this.map.latLngToContainerPoint(this._panRefLatLng);
+                } else {
+                    this.maskCanvas.style.transition = 'none';
+                    this.maskCanvas.style.transform = `translate(${dx}px, ${dy}px)`;
+                }
+            });
+            this.map.on('moveend', () => {
+                this.updateCustomMarkerPosition();
+                this.positionTooltip();
+                this.updateRecenterButton();
+                if (this._zoomAnimating) return;
+                this._panRefLatLng = null;
+                if (this.maskCanvas) {
+                    this.maskCanvas.style.transition = 'none';
+                    this.maskCanvas.style.transform = '';
+                }
+                this.updateMask(0.75);
+            });
+            this.map.on('resize', () => {
+                this.updateCustomMarkerPosition();
+                this.positionTooltip();
+                this.updateRecenterButton();
+                if (!this._zoomAnimating) this.updateMask(0.75);
+            });
+            this.map.on('zoomstart', () => {
+                this._zoomStartZoom = this.map.getZoom();
+                this._zoomAnimating = true;
+                this._panRefLatLng = null;
+                if (this._maskFrame) {
+                    cancelAnimationFrame(this._maskFrame);
+                    this._maskFrame = null;
+                }
+            });
             this.map.on('zoomanim', (e) => {
                 if (!this.maskCanvas) return;
+                this._zoomAnimating = true;
                 const scale = Math.pow(2, e.zoom - (this._zoomStartZoom ?? this.map.getZoom()));
+                if (scale < 1) {
+                    // A multi-level zoom-out needs more padding than the
+                    // usual 75% or the shrinking canvas exposes its edges.
+                    const neededPad = Math.min(1.6, (1 / scale - 1) / 2 + 0.05);
+                    if (neededPad > (this._maskPadFraction || 0.75) + 0.01) {
+                        this.maskCanvas.style.transition = 'none';
+                        this.maskCanvas.style.transform = '';
+                        this.updateMask(neededPad);
+                    }
+                }
                 const center = this.map.latLngToContainerPoint(e.center);
-                const origin = `${center.x}px ${center.y}px`;
+                const origin = `${center.x + this._maskPadX}px ${center.y + this._maskPadY}px`;
+                const transition = 'transform 0.25s cubic-bezier(0, 0, 0.25, 1)';
+                this.maskCanvas.style.transition = transition;
                 this.maskCanvas.style.transformOrigin = origin;
                 this.maskCanvas.style.transform = `scale(${scale})`;
-                if (this.customMarkerElement) {
-                    this.customMarkerElement.style.transformOrigin = origin;
-                    this.customMarkerElement.style.transform =
-                        `translate(-50%, -50%) scale(${scale})`;
+                if (this.customMarkerElement && this.currentMarker) {
+                    const marker = this.map.latLngToContainerPoint(this.currentMarker.getLatLng());
+                    this.customMarkerElement.style.transition =
+                        'left 0.25s cubic-bezier(0, 0, 0.25, 1), top 0.25s cubic-bezier(0, 0, 0.25, 1)';
+                    this.customMarkerElement.style.left = `${center.x + (marker.x - center.x) * scale}px`;
+                    this.customMarkerElement.style.top = `${center.y + (marker.y - center.y) * scale}px`;
+                    this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
                 }
-                this._zoomAnimating = true;
+                this.positionTooltip({ center, scale, animate: true });
             });
             this.map.on('zoomend', () => {
-                if (this.maskCanvas) this.maskCanvas.style.transform = '';
-                if (this.customMarkerElement) this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
+                if (this.maskCanvas) {
+                    this.maskCanvas.style.transition = 'none';
+                    this.maskCanvas.style.transform = '';
+                }
+                if (this.customMarkerElement) {
+                    this.customMarkerElement.style.transition = 'none';
+                    this.customMarkerElement.style.transform = 'translate(-50%, -50%)';
+                }
+                const tooltip = document.getElementById('friend-tooltip');
+                if (tooltip) tooltip.style.transition = 'none';
                 this._zoomAnimating = false;
-                this.updateMask();
+                this.updateMask(0.75);
                 this.updateCustomMarkerPosition();
+                this.positionTooltip();
+                this.updateRecenterButton();
             });
             
             setTimeout(() => {
@@ -730,7 +935,7 @@ class MapTracker {
         this.maskCanvas.style.cssText = `
             position: absolute; top: 0; left: 0;
             pointer-events: none; z-index: 400;
-            width: 100%; height: 100%;
+            will-change: transform;
         `;
         mapContainer.appendChild(this.maskCanvas);
         
@@ -745,14 +950,15 @@ class MapTracker {
         const showFriendsEnabled = showFriendsSlider ? showFriendsSlider.checked : false;
         const timestampsEnabled = timestampsSlider ? timestampsSlider.checked : false;
         
-        if (!showFriendsEnabled && !timestampsEnabled) return;
-        if (!Object.keys(this.friendsLocations).length && !this.visitedLocations.length) return;
+        if (!showFriendsEnabled && !timestampsEnabled) { this.hideTooltip(); return; }
+        if (!Object.keys(this.friendsLocations).length && !this.visitedLocations.length) { this.hideTooltip(); return; }
         const rect = mapContainer.getBoundingClientRect();
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
         const radiusM = 500;
         let found = null;
         let foundTs = null;
+        let foundLatLng = null;
 
         const checkLocations = (locations, label) => {
             for (const loc of locations) {
@@ -765,6 +971,7 @@ class MapTracker {
                 if (dist <= pixelRadius) {
                     found = label;
                     foundTs = loc.ts || null;
+                    foundLatLng = L.latLng(ll.lat, ll.lng);
                     return true;
                 }
             }
@@ -790,155 +997,174 @@ class MapTracker {
                 const ts = d.toLocaleString();
                 text = text ? `${text} · ${ts}` : ts;
             }
-            tooltip.textContent = text;
-            tooltip.style.display = text ? 'block' : 'none';
-            tooltip.style.left = (e.clientX + 12) + 'px';
-            tooltip.style.top = (e.clientY - 10) + 'px';
+            if (text) {
+                this._tooltipLatLng = foundLatLng;
+                tooltip.textContent = text;
+                tooltip.style.transition = 'none';
+                tooltip.style.display = 'block';
+                this.positionTooltip();
+            } else {
+                this.hideTooltip();
+            }
         } else {
-            tooltip.style.display = 'none';
+            this.hideTooltip();
         }
     });
 
-    mapContainer.addEventListener('mouseleave', () => {
-        document.getElementById('friend-tooltip').style.display = 'none';
-    });
+    mapContainer.addEventListener('mouseleave', () => this.hideTooltip());
+    window.addEventListener('resize', () => this.positionTooltip());
         
         this.circleCanvas = document.createElement('canvas');
     }
 
-    updateMask() {
-        if (!this.maskCanvas) return;
+    hideTooltip() {
+        this._tooltipLatLng = null;
+        const tooltip = document.getElementById('friend-tooltip');
+        if (tooltip) tooltip.style.display = 'none';
+    }
+
+    positionTooltip(zoomAnim = null) {
+        const tooltip = document.getElementById('friend-tooltip');
+        if (!tooltip || !this._tooltipLatLng || !this.map) return;
+        if (tooltip.style.display === 'none') return;
+        const rect = document.getElementById('map').getBoundingClientRect();
+        let point = this.map.latLngToContainerPoint(this._tooltipLatLng);
+        if (zoomAnim) {
+            point = {
+                x: zoomAnim.center.x + (point.x - zoomAnim.center.x) * zoomAnim.scale,
+                y: zoomAnim.center.y + (point.y - zoomAnim.center.y) * zoomAnim.scale,
+            };
+            tooltip.style.transition = zoomAnim.animate
+                ? 'left 0.25s cubic-bezier(0, 0, 0.25, 1), top 0.25s cubic-bezier(0, 0, 0.25, 1)'
+                : 'none';
+        }
+        if (point.x < -40 || point.y < -40 || point.x > rect.width + 40 || point.y > rect.height + 40) {
+            this.hideTooltip();
+            return;
+        }
+        const left = Math.min(rect.left + point.x + 12, window.innerWidth - tooltip.offsetWidth - 8);
+        const top = Math.max(8, Math.min(rect.top + point.y - 10, window.innerHeight - tooltip.offsetHeight - 8));
+        tooltip.style.left = `${Math.max(8, left)}px`;
+        tooltip.style.top = `${top}px`;
+    }
+
+    updateMask(padFraction = this._maskPadFraction || 0.75) {
+        if (!this.maskCanvas || !this.map) return;
         const mapContainer = document.getElementById('map');
         const rect = mapContainer.getBoundingClientRect();
-        this.maskCanvas.width = rect.width;
-        this.maskCanvas.height = rect.height;
-        this.circleCanvas.width = rect.width;
-        this.circleCanvas.height = rect.height;
+        if (!rect.width || !rect.height) return;
+
+        // Oversize the fog canvas (75% on each side normally, more for a
+        // multi-level zoom-out). When Leaflet zooms out, the canvas scales
+        // down with the tiles; the padding keeps fog covering the whole
+        // viewport instead of exposing a shrinking edge.
+        this._maskPadFraction = padFraction;
+        const padX = Math.ceil(rect.width * padFraction);
+        const padY = Math.ceil(rect.height * padFraction);
+        const width = Math.ceil(rect.width) + padX * 2;
+        const height = Math.ceil(rect.height) + padY * 2;
+        this._maskPadX = padX;
+        this._maskPadY = padY;
+        if (this.maskCanvas.width !== width || this.maskCanvas.height !== height) {
+            this.maskCanvas.width = width;
+            this.maskCanvas.height = height;
+        }
+        if (this.circleCanvas.width !== width || this.circleCanvas.height !== height) {
+            this.circleCanvas.width = width;
+            this.circleCanvas.height = height;
+        }
+        this.maskCanvas.style.left = `${-padX}px`;
+        this.maskCanvas.style.top = `${-padY}px`;
+        this.maskCanvas.style.width = `${width}px`;
+        this.maskCanvas.style.height = `${height}px`;
 
         const ctx = this.maskCanvas.getContext('2d');
         const circleCtx = this.circleCanvas.getContext('2d');
-
-        ctx.clearRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
-        
-        // gray overlay
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.clearRect(0, 0, width, height);
         ctx.fillStyle = 'rgba(13, 38, 26, 0.43)';
-        ctx.fillRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
+        ctx.fillRect(0, 0, width, height);
+
+        // 500 m in screen pixels is effectively constant across the padded
+        // viewport, so calculate it once and cull/batch every circle.
+        const radiusM = 500;
+        const center = this.map.getCenter();
+        const centerPoint = this.map.latLngToContainerPoint(center);
+        const radiusPoint = this.map.latLngToContainerPoint(
+            L.latLng(center.lat + radiusM / 111320, center.lng));
+        const pixelRadius = Math.max(1, Math.abs(radiusPoint.y - centerPoint.y));
+        const drawCircles = (targetCtx, locations) => {
+            targetCtx.beginPath();
+            for (const location of locations) {
+                const ll = location.latlng || location;
+                const point = this.map.latLngToContainerPoint(ll);
+                const x = point.x + padX;
+                const y = point.y + padY;
+                if (x < -pixelRadius || y < -pixelRadius ||
+                    x > width + pixelRadius || y > height + pixelRadius) continue;
+                targetCtx.moveTo(x + pixelRadius, y);
+                targetCtx.arc(x, y, pixelRadius, 0, Math.PI * 2);
+            }
+            targetCtx.fill();
+        };
 
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = 'rgba(0, 0, 0, 1)';
-        
-        const radiusM = 500; // circle radius (meters)
-
-        // remove user locations from mask
-        for (const location of this.visitedLocations) {
-            const point = this.map.latLngToContainerPoint(location.latlng);
-            const latLng2 = L.latLng(location.latlng.lat + (radiusM / 111320), location.latlng.lng);
-            const point2 = this.map.latLngToContainerPoint(latLng2);
-            const pixelRadius = Math.abs(point2.y - point.y);
-            ctx.beginPath();
-            ctx.arc(point.x, point.y, pixelRadius, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // remove friend locations from mask
+        drawCircles(ctx, this.visitedLocations);
         for (const friendId in this.friendsLocations) {
-            const friend = this.friendsLocations[friendId];
-            for (const location of friend.locations) {
-                const ll = location.latlng || location;
-                const point = this.map.latLngToContainerPoint(ll);
-                const latLng2 = L.latLng(ll.lat + (radiusM / 111320), ll.lng);
-                const point2 = this.map.latLngToContainerPoint(latLng2);
-                const pixelRadius = Math.abs(point2.y - point.y);
-                ctx.beginPath();
-                ctx.arc(point.x, point.y, pixelRadius, 0, Math.PI * 2);
-                ctx.fill();
-            }
+            drawCircles(ctx, this.friendsLocations[friendId].locations);
         }
 
         if (this.userId) {
-            circleCtx.clearRect(0, 0, this.circleCanvas.width, this.circleCanvas.height);
-            
+            circleCtx.setTransform(1, 0, 0, 1, 0, 0);
+            circleCtx.globalCompositeOperation = 'source-over';
+            circleCtx.clearRect(0, 0, width, height);
             const hexToRgb = (hex) => {
-                const r = parseInt(hex.slice(1, 3), 16);
-                const g = parseInt(hex.slice(3, 5), 16);
-                const b = parseInt(hex.slice(5, 7), 16);
-                return { r, g, b };
+                const h = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex : '#ffffff';
+                return {
+                    r: parseInt(h.slice(1, 3), 16),
+                    g: parseInt(h.slice(3, 5), 16),
+                    b: parseInt(h.slice(5, 7), 16),
+                };
             };
-            
             const rgb = hexToRgb(this.color);
-            
+
             if (this.heatmapEnabled) {
-                // heatmap - friend locations
                 for (const friendId in this.friendsLocations) {
                     const friend = this.friendsLocations[friendId];
                     const friendRgb = hexToRgb(friend.color);
                     circleCtx.fillStyle = `rgba(${friendRgb.r}, ${friendRgb.g}, ${friendRgb.b}, 0.3)`;
-                    
-                    for (const location of friend.locations) {
-                        const ll = location.latlng || location;
-                        const point = this.map.latLngToContainerPoint(ll);
-                        const latLng2 = L.latLng(ll.lat + (radiusM / 111320), ll.lng);
-                        const point2 = this.map.latLngToContainerPoint(latLng2);
-                        const pixelRadius = Math.abs(point2.y - point.y);
-                        circleCtx.beginPath();
-                        circleCtx.arc(point.x, point.y, pixelRadius, 0, Math.PI * 2);
-                        circleCtx.fill();
-                    }
+                    drawCircles(circleCtx, friend.locations);
                 }
-                
-                // heatmap - user locations
                 circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`;
-                circleCtx.globalCompositeOperation = 'source-over';
-                
-                for (const location of this.visitedLocations) {
-                    const point = this.map.latLngToContainerPoint(location.latlng);
-                    const latLng2 = L.latLng(location.latlng.lat + (radiusM / 111320), location.latlng.lng);
-                    const point2 = this.map.latLngToContainerPoint(latLng2);
-                    const pixelRadius = Math.abs(point2.y - point.y);
-                    circleCtx.beginPath();
-                    circleCtx.arc(point.x, point.y, pixelRadius, 0, Math.PI * 2);
-                    circleCtx.fill();
-                }  
+                drawCircles(circleCtx, this.visitedLocations);
             } else {
-                // non-heatmap - draw on own canvas then flood fill
-
+                if (!this._flatCanvas) this._flatCanvas = document.createElement('canvas');
+                const tmp = this._flatCanvas;
+                if (tmp.width !== width || tmp.height !== height) {
+                    tmp.width = width;
+                    tmp.height = height;
+                }
+                const tc = tmp.getContext('2d');
                 const drawPersonFlat = (locations, personRgb) => {
-                    const tmp = document.createElement('canvas');
-                    tmp.width  = this.circleCanvas.width;
-                    tmp.height = this.circleCanvas.height;
-                    const tc = tmp.getContext('2d');
-
-                    // draw circles
+                    tc.setTransform(1, 0, 0, 1, 0, 0);
+                    tc.globalCompositeOperation = 'source-over';
+                    tc.clearRect(0, 0, width, height);
                     tc.fillStyle = 'rgba(0,0,0,1)';
-                    for (const location of locations) {
-                        const ll = location.latlng || location;
-                        const point  = this.map.latLngToContainerPoint(ll);
-                        const latLng2 = L.latLng(ll.lat + (radiusM / 111320), ll.lng);
-                        const point2 = this.map.latLngToContainerPoint(latLng2);
-                        const pixelRadius = Math.abs(point2.y - point.y);
-                        tc.beginPath();
-                        tc.arc(point.x, point.y, pixelRadius, 0, Math.PI * 2);
-                        tc.fill();
-                    }
-
-                    // flood fill
+                    drawCircles(tc, locations);
                     tc.globalCompositeOperation = 'source-in';
                     tc.fillStyle = `rgba(${personRgb.r}, ${personRgb.g}, ${personRgb.b}, 0.3)`;
-                    tc.fillRect(0, 0, tmp.width, tmp.height);
-
-                    // draw on circleCanvas
-                    circleCtx.globalCompositeOperation = 'source-over';
+                    tc.fillRect(0, 0, width, height);
                     circleCtx.drawImage(tmp, 0, 0);
                 };
-
-                // draw friends then user
                 for (const friendId in this.friendsLocations) {
                     const friend = this.friendsLocations[friendId];
                     drawPersonFlat(friend.locations, hexToRgb(friend.color));
                 }
                 drawPersonFlat(this.visitedLocations, rgb);
             }
-            
+
             ctx.globalCompositeOperation = 'source-over';
             ctx.drawImage(this.circleCanvas, 0, 0);
         }
@@ -1138,6 +1364,7 @@ class MapTracker {
     }
     
     addVisitedLocation(lat, lon) {
+        if (!this.userId) return;
         // add location if not too close to prev
         const isNew = !this._lastTrackedLocation || this.calculateDistance(this._lastTrackedLocation.lat, this._lastTrackedLocation.lng, lat, lon) > 0.0001;
 
@@ -1153,40 +1380,138 @@ class MapTracker {
         return Math.sqrt(Math.pow(lat2 - lat1, 2) + Math.pow(lon2 - lon1, 2));
     }
 
-    startTracking() {
-        const onError = (error) => {
-            const el = document.getElementById('coords');
-            if (el && !this.currentMarker) {
-                el.textContent = error.code === error.PERMISSION_DENIED
-                    ? 'Location blocked — allow location to uncover the map'
-                    : 'Location unavailable';
-            }
-        };
-        navigator.geolocation.getCurrentPosition(
-            (position) => this.centerMapOnLocation(position.coords),
-            onError
-        );
+    locationError(error) {
+        const el = document.getElementById('coords');
+        if (el && !this.currentMarker) {
+            el.textContent = error && error.code === error.PERMISSION_DENIED
+                ? 'Location blocked — allow location to uncover the map'
+                : 'Location unavailable';
+        }
+        this.updateRecenterButton();
+    }
 
+    startTracking() {
+        if (!this.userId || this.watchId !== null || !navigator.geolocation) return;
+        if (!this.map) { this._startTrackingWhenReady = true; return; }
+        this.stopGuestLocation();
+        if (!this.currentMarker) {
+            document.getElementById('coords').textContent = 'Finding your location…';
+        }
+        navigator.geolocation.getCurrentPosition(
+            (position) => { if (this.userId) this.centerMapOnLocation(position.coords, true); },
+            (error) => this.locationError(error)
+        );
         this.watchId = navigator.geolocation.watchPosition(
             (position) => {
+                if (!this.userId) return;
                 const { latitude, longitude } = position.coords;
                 this.addVisitedLocation(latitude, longitude);
                 this.updateDisplay(latitude, longitude);
                 this.updateCurrentMarker(latitude, longitude);
             },
-            onError,
+            (error) => this.locationError(error),
             { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
         );
     }
 
-    centerMapOnLocation(coords) {
+    async showGuestLocationIfGranted() {
+        if (this.userId || recoveryPending || this.currentMarker || this.guestWatchId !== null) return;
+        if (!navigator.geolocation) return;
+        let granted = false;
+        try {
+            if (navigator.permissions && navigator.permissions.query) {
+                const status = await navigator.permissions.query({ name: 'geolocation' });
+                granted = status.state === 'granted';
+                if (status.state === 'denied') {
+                    document.getElementById('coords').textContent =
+                        'Location blocked — allow location to uncover the map';
+                }
+            }
+        } catch (e) { /* Permissions API unavailable (e.g. iOS web view): wait for a tap */ }
+        if (granted && !this.userId && !recoveryPending) this.requestGuestLocation();
+    }
+
+    requestGuestLocation() {
+        if (this.userId || recoveryPending || !navigator.geolocation) return;
+        if (!this.map) { this._guestLocationWhenReady = true; return; }
+        if (this.currentMarker) { this.recenterOnLocation(); return; }
+        this._guestLocationRequested = true;
+        document.getElementById('coords').textContent = 'Finding your location…';
+        navigator.geolocation.getCurrentPosition(
+            (position) => { if (!this.userId) this.centerMapOnLocation(position.coords, false); },
+            (error) => this.locationError(error)
+        );
+        if (this.guestWatchId === null) {
+            this.guestWatchId = navigator.geolocation.watchPosition(
+                (position) => {
+                    if (this.userId) return;
+                    const { latitude, longitude } = position.coords;
+                    this.updateDisplay(latitude, longitude);
+                    this.updateCurrentMarker(latitude, longitude);
+                },
+                (error) => this.locationError(error),
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        }
+    }
+
+    stopGuestLocation() {
+        if (this.guestWatchId !== null && navigator.geolocation) {
+            navigator.geolocation.clearWatch(this.guestWatchId);
+        }
+        this.guestWatchId = null;
+    }
+
+    stopForegroundTracking() {
+        if (this.watchId !== null && navigator.geolocation) {
+            navigator.geolocation.clearWatch(this.watchId);
+        }
+        this.watchId = null;
+        this.stopGuestLocation();
+        if (this.currentMarker && this.map) this.map.removeLayer(this.currentMarker);
+        this.currentMarker = null;
+        if (this.customMarkerElement) this.customMarkerElement.style.display = 'none';
+        document.getElementById('coords').textContent = 'Tap to show your location';
+        this.hideTooltip();
+        this.updateRecenterButton();
+    }
+
+    centerMapOnLocation(coords, record = !!this.userId) {
+        if (!this.map) return;
         this.map.setView([coords.latitude, coords.longitude], 15);
-        this.addVisitedLocation(coords.latitude, coords.longitude);
+        if (record) this.addVisitedLocation(coords.latitude, coords.longitude);
         this.updateCurrentMarker(coords.latitude, coords.longitude);
         this.updateDisplay(coords.latitude, coords.longitude);
+        this.updateRecenterButton();
+    }
+
+    recenterOnLocation() {
+        if (!this.map || !this.currentMarker) return;
+        const latlng = this.currentMarker.getLatLng();
+        this.map.flyTo(latlng, Math.max(this.map.getZoom(), 15), { duration: 0.45 });
+        // flyTo ends with moveend; update now too so the button state is
+        // correct even if the animation is interrupted.
+        setTimeout(() => this.updateRecenterButton(), 500);
+    }
+
+    updateRecenterButton() {
+        const btn = document.getElementById('recenter-btn');
+        if (!btn) return;
+        let centered = true;
+        if (this.map && this.currentMarker) {
+            const markerPoint = this.map.latLngToContainerPoint(this.currentMarker.getLatLng());
+            const size = this.map.getSize();
+            const dx = markerPoint.x - size.x / 2;
+            const dy = markerPoint.y - size.y / 2;
+            centered = Math.sqrt(dx * dx + dy * dy) <= 24 && this.map.getZoom() >= 14;
+        }
+        btn.classList.toggle('is-centered', centered);
+        btn.setAttribute('aria-hidden', centered ? 'true' : 'false');
+        btn.tabIndex = centered ? -1 : 0;
     }
 
     updateCurrentMarker(lat, lon) {
+        if (!this.map) return;
         if (this.currentMarker) {
             this.currentMarker.setLatLng([lat, lon]);
         } else {
@@ -1202,7 +1527,7 @@ class MapTracker {
             // DEBUG
             let isDragging = false;
             this.currentMarker.on('mousedown', (e) => {
-                if (e.originalEvent.shiftKey) {
+                if (this.userId && e.originalEvent.shiftKey) {
                     isDragging = true;
                     L.DomEvent.preventDefault(e);
                 }
@@ -1220,6 +1545,7 @@ class MapTracker {
         }
         
         this.updateCustomMarkerPosition();
+        this.updateRecenterButton();
     }
 
     updateCustomMarkerPosition() {
@@ -1592,14 +1918,14 @@ sb.auth.onAuthStateChange(async (event, session) => {
         _lastSignedInUserId = session.user.id;
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('app-screen').style.display = 'flex';
-        document.getElementById('heatmap-toggle').style.display = 'none';
-        document.getElementById('menu-btn').style.display = 'none';
-        document.getElementById('timestamps-toggle').style.display = 'none';
-        document.getElementById('share-map-btn').style.display = 'none';
-        
+        if (window.setMapperChrome) window.setMapperChrome(true);
+
         if (tracker) {
+            tracker.stopGuestLocation();
             tracker.userId = session.user.id;
             tracker.visitedLocations = [];
+            tracker.friendsLocations = {};
+            tracker._lastTrackedLocation = null;
         }
         
         currentProfile = await loadProfile(session.user.id);
@@ -1616,29 +1942,23 @@ sb.auth.onAuthStateChange(async (event, session) => {
                 document.getElementById('map-loading').style.display = 'none';
             }
         }
-        document.getElementById('add-friend-btn').style.display = 'inline-flex';
-        document.getElementById('share-map-btn').style.display = 'inline-flex';
-        document.getElementById('show-friends-toggle').style.display = 'flex';
-        document.getElementById('heatmap-toggle').style.display = 'flex';
-        document.getElementById('timestamps-toggle').style.display = 'flex';
-        document.getElementById('menu-btn').style.display = 'flex';
+        if (window.setMapperChrome) window.setMapperChrome(true);
         updateProfileButton(currentProfile);
         updateFriendRequestBadge();
-        if (tracker) tracker.startBackgroundTracking();
+        if (tracker) {
+            tracker.startTracking();
+            tracker.startBackgroundTracking();
+        }
     } else if (event === 'SIGNED_OUT') {
         document.getElementById('auth-screen').style.display = 'none';
+        document.getElementById('app-screen').style.display = 'flex';
         document.getElementById('profile-modal').style.display = 'none';
         document.getElementById('add-friend-modal').style.display = 'none';
-        document.getElementById('add-friend-btn').style.display = 'none';
-        document.getElementById("share-map-btn").style.display = "none";
-        document.getElementById('show-friends-toggle').style.display = 'none';
-        document.getElementById('heatmap-toggle').style.display = 'none';
-        document.getElementById('menu-btn').style.display = 'none';
         document.getElementById('menu-dropdown').classList.add('hidden');
-        document.getElementById('timestamps-toggle').style.display = 'none';
-        document.getElementById('share-map-btn').style.display = 'none';
-        
+        if (window.setMapperChrome) window.setMapperChrome(false);
+
         if (tracker) {
+            tracker.stopForegroundTracking();
             tracker.stopBackgroundTracking();
             tracker.userId = null;
             tracker.visitedLocations = [];
@@ -1665,8 +1985,8 @@ sb.auth.onAuthStateChange(async (event, session) => {
 async function createShareLink() {
     const { data: { session } } = await sb.auth.getSession();
 
-    if (!session) {
-        alert("Please sign in");
+    if (!session || recoveryPending) {
+        if (window.openMapperAuth) window.openMapperAuth(false);
         return;
     }
 
@@ -1767,10 +2087,15 @@ document.addEventListener("click", (e) => {
 // Escape closes whichever modal is open
 document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    ['profile-modal', 'add-friend-modal', 'auth-screen'].forEach(id => {
+    ['profile-modal', 'add-friend-modal'].forEach(id => {
         document.getElementById(id).style.display = 'none';
     });
     document.getElementById('share-modal').classList.add('hidden');
+    const authScreen = document.getElementById('auth-screen');
+    if (authScreen.style.display !== 'none' && getComputedStyle(authScreen).display !== 'none') {
+        if (isRecovery && window.cancelMapperRecovery) window.cancelMapperRecovery();
+        else if (window.showMapperGuestMap) window.showMapperGuestMap();
+    }
 });
 
 // press Enter to submit forms

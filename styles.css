@@ -288,6 +288,35 @@ header p {
 .circular-menu:hover { background-color: var(--mint-softer); transform: translateY(-1px); }
 .circular-menu:focus-visible { outline: none; box-shadow: var(--ring); }
 .circular-menu .btn-icon { width: 22px; height: 22px; }
+#recenter-btn {
+    position: absolute;
+    top: 164px;
+    right: 0;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 50%;
+    background: #ffffff;
+    color: #14532d;
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--shadow-control);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s, background-color 0.15s ease;
+}
+#recenter-btn:hover { background: var(--mint-softer); transform: translateY(-1px); }
+#recenter-btn .btn-icon { width: 23px; height: 23px; }
+#recenter-btn.is-centered {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(-4px);
+}
 
 .menu-dropdown {
     position: absolute;
@@ -459,7 +488,9 @@ header p {
     border-radius: 18px;
     box-shadow: var(--shadow-float);
     padding: 0.625rem 1.125rem 0.625rem 0.625rem;
+    cursor: pointer;
 }
+.info:focus-visible { outline: none; box-shadow: var(--ring), var(--shadow-float); }
 .info-pin {
     flex: none;
     width: 40px;
@@ -715,6 +746,22 @@ input:focus {
     width: 100%;
     height: 100%;
 }
+#auth-back {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 44px;
+    margin: -0.625rem 0 1rem -0.75rem;
+    padding: 0.5rem 0.75rem 0.5rem 0.5rem;
+    background: transparent;
+    color: var(--primary);
+    font-size: var(--text-md);
+    font-weight: 650;
+}
+#auth-back svg { width: 20px; height: 20px; flex: none; }
+#auth-back:hover { background: rgba(29, 106, 67, 0.08); transform: none; color: var(--primary-hover); }
+#auth-back.hidden, #auth-cancel.hidden { display: none; }
 .auth-brand {
     font-size: 1.375rem;
     font-weight: 760;
@@ -760,6 +807,7 @@ input:focus {
     border-color: rgba(255, 255, 255, 0.35);
     border-top-color: #fff;
 }
+#auth-cancel,
 #auth-forgot,
 #auth-toggle {
     background: transparent;
@@ -774,6 +822,7 @@ input:focus {
     text-underline-offset: 3px;
 }
 #auth-toggle { margin-top: 0; }
+#auth-cancel:hover,
 #auth-forgot:hover,
 #auth-toggle:hover { background: transparent; transform: none; color: var(--primary-hover); }
 #auth-error {
