@@ -19,7 +19,7 @@ document.querySelectorAll(".expiry-option").forEach(option => {
 
         expiryOption = option.dataset.days;
 
-        selected.innerHTML = option.textContent + '<span id="expiry-arrow">▼</span>';
+        document.getElementById('expiry-selected-text').textContent = option.textContent;
 
         options.classList.add("hidden");
     });
@@ -69,8 +69,8 @@ function updateProfileButton(profile) {
     const btn = document.getElementById('profile-btn');
     btn.classList.toggle('signed-out', !profile);
     if (!profile) {
-        btn.style.display = 'block';
-        btn.style.background = '#808080';
+        btn.style.display = 'flex';
+        btn.style.background = '#1d6a43';
         btn.style.color = '#fff';
         const img = document.getElementById('profile-avatar');
         const initials = document.getElementById('profile-initials');
@@ -79,7 +79,7 @@ function updateProfileButton(profile) {
         initials.style.display = 'block';
         return;
     }
-    btn.style.display = 'block';
+    btn.style.display = 'flex';
     const img = document.getElementById('profile-avatar');
     const initials = document.getElementById('profile-initials');
     btn.style.background = profile.color || '#ffffff';
@@ -251,7 +251,8 @@ if (heatmapToggle && heatmapSlider && heatmapStatus) {
     heatmapToggle.addEventListener('click', (e) => {
         // only the switch itself flips the heatmap, not the whole button
         if (!e.target.closest('.slider-switch')) return;
-        heatmapSlider.checked = !heatmapSlider.checked;
+        // clicking the checkbox itself already toggled it natively
+        if (e.target !== heatmapSlider) heatmapSlider.checked = !heatmapSlider.checked;
         heatmapEnabled = heatmapSlider.checked;
         heatmapStatus.textContent = heatmapEnabled ? 'ON' : 'OFF';
         if (tracker) tracker.setHeatmapEnabled(heatmapEnabled);
@@ -265,8 +266,8 @@ const showFriendsToggle = document.getElementById('show-friends-toggle');
 const showFriendsSlider = document.getElementById('show-friends-slider');
 const showFriendsStatus = document.getElementById('show-friends-status');
 if (showFriendsToggle && showFriendsSlider && showFriendsStatus) {
-    showFriendsToggle.addEventListener('click', async () => {
-        showFriendsSlider.checked = !showFriendsSlider.checked;
+    showFriendsToggle.addEventListener('click', async (e) => {
+        if (e.target !== showFriendsSlider) showFriendsSlider.checked = !showFriendsSlider.checked;
         showFriendsEnabled = showFriendsSlider.checked;
         showFriendsStatus.textContent = showFriendsEnabled ? 'ON' : 'OFF';
         
@@ -287,8 +288,8 @@ const timestampsToggle = document.getElementById('timestamps-toggle');
 const timestampsSlider = document.getElementById('timestamps-slider');
 const timestampsStatus = document.getElementById('timestamps-status');
 if (timestampsToggle) {
-    timestampsToggle.addEventListener('click', () => {
-        timestampsSlider.checked = !timestampsSlider.checked;
+    timestampsToggle.addEventListener('click', (e) => {
+        if (e.target !== timestampsSlider) timestampsSlider.checked = !timestampsSlider.checked;
         timestampsEnabled = timestampsSlider.checked;
         timestampsStatus.textContent = timestampsEnabled ? 'ON' : 'OFF';
     });
@@ -503,11 +504,11 @@ class MapTracker {
             document.getElementById('map-loading').style.display = 'none';
 
             if (this.userId) {
-                document.getElementById('add-friend-btn').style.display = 'grid';
-                document.getElementById('share-map-btn').style.display = 'grid';
-                document.getElementById('show-friends-toggle').style.display = 'grid';
-                document.getElementById('heatmap-toggle').style.display = 'grid';
-                document.getElementById('timestamps-toggle').style.display = 'grid';
+                document.getElementById('add-friend-btn').style.display = 'inline-flex';
+                document.getElementById('share-map-btn').style.display = 'inline-flex';
+                document.getElementById('show-friends-toggle').style.display = 'flex';
+                document.getElementById('heatmap-toggle').style.display = 'flex';
+                document.getElementById('timestamps-toggle').style.display = 'flex';
                 document.getElementById('menu-btn').style.display = 'flex';
             }
         }
@@ -525,10 +526,13 @@ class MapTracker {
 
     setupMap() {
         try {
-            this.map = L.map('map').setView([20, 0], 2);
+            this.map = L.map('map', { zoomControl: false }).setView([20, 0], 2);
+            L.control.zoom({ position: 'topright' }).addTo(this.map);
+            this.map.attributionControl.setPrefix(false);
             
             L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-                maxZoom: 17
+                maxZoom: 17,
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
             }).addTo(this.map);
 
             this.createMaskOverlay();
@@ -675,7 +679,7 @@ class MapTracker {
         ctx.clearRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
         
         // gray overlay
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.fillStyle = 'rgba(13, 38, 26, 0.43)';
         ctx.fillRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
 
         ctx.globalCompositeOperation = 'destination-out';
@@ -741,7 +745,7 @@ class MapTracker {
                 }
                 
                 // heatmap - user locations
-                circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.4)`;
+                circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`;
                 circleCtx.globalCompositeOperation = 'source-over';
                 
                 for (const location of this.visitedLocations) {
@@ -777,7 +781,7 @@ class MapTracker {
 
                     // flood fill
                     tc.globalCompositeOperation = 'source-in';
-                    tc.fillStyle = `rgba(${personRgb.r}, ${personRgb.g}, ${personRgb.b}, 0.5)`;
+                    tc.fillStyle = `rgba(${personRgb.r}, ${personRgb.g}, ${personRgb.b}, 0.3)`;
                     tc.fillRect(0, 0, tmp.width, tmp.height);
 
                     // draw on circleCanvas
@@ -1382,11 +1386,11 @@ sb.auth.onAuthStateChange(async (event, session) => {
                 document.getElementById('map-loading').style.display = 'none';
             }
         }
-        document.getElementById('add-friend-btn').style.display = 'grid';
-        document.getElementById('share-map-btn').style.display = 'grid';
-        document.getElementById('show-friends-toggle').style.display = 'grid';
-        document.getElementById('heatmap-toggle').style.display = 'grid';
-        document.getElementById('timestamps-toggle').style.display = 'grid';
+        document.getElementById('add-friend-btn').style.display = 'inline-flex';
+        document.getElementById('share-map-btn').style.display = 'inline-flex';
+        document.getElementById('show-friends-toggle').style.display = 'flex';
+        document.getElementById('heatmap-toggle').style.display = 'flex';
+        document.getElementById('timestamps-toggle').style.display = 'flex';
         document.getElementById('menu-btn').style.display = 'flex';
         updateProfileButton(currentProfile);
         updateFriendRequestBadge();
@@ -1478,7 +1482,7 @@ document.getElementById('share-map-btn').addEventListener('click', createShareLi
 document.getElementById('copy-share-link').addEventListener('click', async () => {
 
     const input = document.getElementById('share-link');
-    const button = document.getElementById('copy-share-link');
+    const button = document.getElementById('copy-share-label');
 
     try {
         await navigator.clipboard.writeText(input.value);
@@ -1490,7 +1494,7 @@ document.getElementById('copy-share-link').addEventListener('click', async () =>
     }
 
     setTimeout(() => {
-        button.textContent = "Copy Link";
+        button.textContent = "Copy link";
     }, 1500);
 });
 

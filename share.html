@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport"
-          content="width=device-width, initial-scale=1.0" />
+          content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
-    <meta name="theme-color" content="#9ed3af">
+    <meta name="theme-color" content="#e9f5ed">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
     <link rel="icon" type="image/png" href="icons/favicon.png">
@@ -16,6 +16,7 @@
     <meta name="apple-mobile-web-app-title" content="Mapper">
     <title>Shared Map</title>
 
+    <link rel="preload" href="fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet"
           href="styles.css">
 
@@ -31,7 +32,7 @@
 <body class="share-page">
 
     <div id="share-header" class="hidden">
-        <span id="share-brand"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg></span><span id="share-title">Shared Map</span>
+        <span id="share-brand"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg></span><span class="share-head-text"><span id="share-title">Shared Map</span><span class="share-subtitle">Shared via Mapper</span></span>
         <a id="share-cta" href="./">Sign in to Mapper</a>
     </div>
     <div id="map"></div>
@@ -130,9 +131,12 @@
             }
 
             document.getElementById('share-loading').classList.add('hidden');
-            const map = L.map('map').setView([20, 0], 2);
+            const map = L.map('map', { zoomControl: false }).setView([20, 0], 2);
+            L.control.zoom({ position: 'topright' }).addTo(map);
+            map.attributionControl.setPrefix(false);
             L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-                maxZoom: 17
+                maxZoom: 17,
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
             }).addTo(map);
 
             if (locations.length === 0) {
@@ -140,18 +144,42 @@
                 return;
             }
 
-            const bounds = [];
-            for (const loc of locations) {
-                L.circle([loc.lat, loc.lng], {
-                    radius: 500,
-                    color,
-                    weight: 1,
-                    fillColor: color,
-                    fillOpacity: 0.45
-                }).addTo(map);
-                bounds.push([loc.lat, loc.lng]);
-            }
+            // One flat tint for the uncovered area (canvas flood-fill,
+            // like the main app) instead of stacked translucent circles
+            // that darken wherever points overlap.
+            const tint = document.createElement('canvas');
+            tint.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:400;';
+            document.getElementById('map').appendChild(tint);
+            const hex = color.replace('#', '');
+            const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
+            const drawTint = () => {
+                const size = map.getSize();
+                tint.width = size.x;
+                tint.height = size.y;
+                const tmp = document.createElement('canvas');
+                tmp.width = size.x;
+                tmp.height = size.y;
+                const tc = tmp.getContext('2d');
+                tc.fillStyle = 'rgba(0,0,0,1)';
+                for (const loc of locations) {
+                    const point = map.latLngToContainerPoint([loc.lat, loc.lng]);
+                    const point2 = map.latLngToContainerPoint([loc.lat + 500 / 111320, loc.lng]);
+                    const r = Math.abs(point2.y - point.y);
+                    tc.beginPath();
+                    tc.arc(point.x, point.y, r, 0, Math.PI * 2);
+                    tc.fill();
+                }
+                tc.globalCompositeOperation = 'source-in';
+                tc.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.32)`;
+                tc.fillRect(0, 0, tmp.width, tmp.height);
+                const ctx = tint.getContext('2d');
+                ctx.clearRect(0, 0, tint.width, tint.height);
+                ctx.drawImage(tmp, 0, 0);
+            };
+            map.on('move zoom moveend zoomend resize', drawTint);
+            const bounds = locations.map(loc => [loc.lat, loc.lng]);
             map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+            drawTint();
         }
 
         loadSharedMap().catch(() =>

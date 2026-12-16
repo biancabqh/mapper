@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#9ed3af">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#e9f5ed">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
     <link rel="icon" type="image/png" href="icons/favicon.png">
@@ -12,8 +12,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Mapper">
     <title>Mapper</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="preload" href="fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+    <link rel="stylesheet" href="styles.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -22,134 +23,142 @@
     <!-- auth (logged out) -->
     <div id="auth-screen">
         <div id="auth-box">
-            <p class="auth-brand"><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></p>
+            <div class="auth-brand-mark" aria-hidden="true"><svg viewBox="0 0 512 512" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#ffffff"/><circle cx="256" cy="196" r="72" fill="#dff0e4"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg></div>
+            <p class="auth-brand"><span class="wordmark"><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></p>
             <p class="auth-tagline">Explore the world and uncover the map</p>
-            <h2 id="auth-title">Sign In</h2>
-            <input type="email" id="auth-email" placeholder="Email" autocomplete="email" />
-            <input type="password" id="auth-password" placeholder="Password" autocomplete="current-password" />
+            <h2 id="auth-title">Welcome back</h2>
+            <div class="auth-field">
+                <label for="auth-email">Email</label>
+                <input type="email" id="auth-email" placeholder="you@example.com" autocomplete="email" />
+            </div>
+            <div class="auth-field">
+                <label for="auth-password">Password</label>
+                <input type="password" id="auth-password" placeholder="Your password" autocomplete="current-password" />
+            </div>
             <button id="auth-submit">Sign In</button>
             <button id="auth-forgot">Forgot password?</button>
-            <p id="auth-error"></p>
+            <p id="auth-error" role="alert"></p>
         </div>
     </div>
 
     <!-- main -->
     <div id="app-screen" class="hidden">
-        <header>
-            <!-- left buttons -->
-            <div id="left-buttons">
-                <button id="add-friend-btn">Friends<span id="friend-request-badge" class="hidden" aria-label="pending friend requests"></span></button>
-                <button id="share-map-btn" class="hidden">Share</button>
-            </div>
-            <!-- share -->
-            <div id="share-modal" class="hidden">
-                <div id="share-panel">
-                    <button id="close-share-modal" aria-label="Close share">✕</button>
-
-                    <h2>Share Map</h2>
-
-                    <p id="share-description">
-                        Anyone with this link can view your live location until the link expires.
-                    </p>
-
-                    <div class="share-field">
-                        <label>Expires In</label>
-
-                        <div id="expiry-dropdown">
-                            <div id="expiry-selected">
-                                7 Days
-                                <span id="expiry-arrow">▼</span>
-                            </div>
-
-                            <div id="expiry-options" class="hidden">
-                                <div class="expiry-option" data-days="1">1 Day</div>
-                                <div class="expiry-option" data-days="7">7 Days</div>
-                                <div class="expiry-option" data-days="never">Never</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <canvas id="qr-code"></canvas>
-
-                    <input id="share-link" readonly>
-
-                    <button id="copy-share-link">Copy Link</button>
-                    <button id="native-share" class="hidden">Share…</button>
-                </div>
-            </div>
-
-            <div class="header-title">
-                <h1><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></h1>
-                <p>Explore the world and uncover the map</p>
-            </div>
-            <button id="profile-btn" title="Profile">
-                <img id="profile-avatar" src="" alt="" class="hidden" />
-                <span id="profile-initials"></span>
-            </button>
-        </header>
-
-        <!-- map -->
         <div class="container">
-            <div class="map-header-container">
-                <div id="menu-btn" class="circular-menu" title="Menu" role="button" tabindex="0" aria-label="Menu" aria-haspopup="true">
-                    <span></span>
-                    <span></span>
-                    <span></span>
-                </div>
-                <div id="menu-dropdown" class="menu-dropdown hidden">
-                    <div id="heatmap-toggle" class="slider-btn">
-                        Heatmap:
-                        <span class="slider-switch">
-                            <input type="checkbox" id="heatmap-slider" />
-                            <span class="slider-round"></span>
-                        </span>
-                        <span id="heatmap-status">OFF</span>
-                    </div>
-                    <div id="show-friends-toggle" class="slider-btn">
-                        Show Friends:
-                        <span class="slider-switch">
-                            <input type="checkbox" id="show-friends-slider" />
-                            <span class="slider-round"></span>
-                        </span>
-                        <span id="show-friends-status">OFF</span>
-                    </div>
-                    <div id="timestamps-toggle" class="slider-btn">
-                        Timestamps:
-                        <span class="slider-switch">
-                            <input type="checkbox" id="timestamps-slider" />
-                            <span class="slider-round"></span>
-                        </span>
-                        <span id="timestamps-status">OFF</span>
-                    </div>
-                </div>
-
-            </div>
             <div id="map">
                 <div id="map-loading"><span class="spinner" aria-hidden="true"></span><span>Loading map</span></div>
             </div>
-            <div class="info">
-                <p>Current Location: <span id="coords">Finding your location…</span></p>
+
+            <header>
+                <div class="header-title">
+                    <h1><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></h1>
+                    <p>Explore the world and uncover the map</p>
+                </div>
+                <nav id="left-buttons" aria-label="Map actions">
+                    <button id="add-friend-btn" class="hidden" aria-label="Friends" title="Friends"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="btn-label">Friends</span><span id="friend-request-badge" class="hidden" aria-label="pending friend requests"></span></button>
+                    <button id="share-map-btn" class="hidden" aria-label="Share map" title="Share map"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/></svg><span class="btn-label">Share</span></button>
+                </nav>
+                <button id="profile-btn" title="Profile" aria-label="Profile">
+                    <img id="profile-avatar" src="" alt="" class="hidden" />
+                    <span id="profile-initials"></span>
+                </button>
+            </header>
+
+            <div class="map-controls">
+                <div id="menu-btn" class="circular-menu" title="Map layers" role="button" tabindex="0" aria-label="Menu" aria-haspopup="true">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
+                </div>
+                <div id="menu-dropdown" class="menu-dropdown hidden">
+                    <p class="menu-heading">Map layers</p>
+                    <div id="heatmap-toggle" class="slider-btn">
+                        <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>Heatmap</span>
+                        <span class="slider-switch">
+                            <input type="checkbox" id="heatmap-slider" aria-label="Heatmap" />
+                            <span class="slider-round"></span>
+                        </span>
+                        <span id="heatmap-status" class="sr-only">OFF</span>
+                    </div>
+                    <div id="show-friends-toggle" class="slider-btn">
+                        <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Show friends</span>
+                        <span class="slider-switch">
+                            <input type="checkbox" id="show-friends-slider" aria-label="Show friends" />
+                            <span class="slider-round"></span>
+                        </span>
+                        <span id="show-friends-status" class="sr-only">OFF</span>
+                    </div>
+                    <div id="timestamps-toggle" class="slider-btn">
+                        <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Timestamps</span>
+                        <span class="slider-switch">
+                            <input type="checkbox" id="timestamps-slider" aria-label="Timestamps" />
+                            <span class="slider-round"></span>
+                        </span>
+                        <span id="timestamps-status" class="sr-only">OFF</span>
+                    </div>
+                </div>
             </div>
+
+            <div class="info">
+                <span class="info-pin" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
+                <p><span class="info-label">Current location</span><span id="coords">Finding your location…</span></p>
+            </div>
+        </div>
+    </div>
+
+    <!-- share -->
+    <div id="share-modal" class="hidden">
+        <div id="share-panel">
+            <button id="close-share-modal" aria-label="Close share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+
+            <h2>Share your map</h2>
+
+            <p id="share-description">
+                Anyone with this link can view your live location until the link expires.
+            </p>
+
+            <div class="share-field">
+                <label id="expiry-label">Link expires</label>
+
+                <div id="expiry-dropdown">
+                    <div id="expiry-selected" role="button" tabindex="0" aria-haspopup="listbox" aria-labelledby="expiry-label">
+                        <span id="expiry-selected-text">7 Days</span>
+                        <svg id="expiry-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </div>
+
+                    <div id="expiry-options" class="hidden" role="listbox">
+                        <div class="expiry-option" data-days="1" role="option">1 Day</div>
+                        <div class="expiry-option" data-days="7" role="option">7 Days</div>
+                        <div class="expiry-option" data-days="never" role="option">Never</div>
+                    </div>
+                </div>
+            </div>
+
+            <canvas id="qr-code"></canvas>
+
+            <input id="share-link" readonly aria-label="Share link">
+
+            <button id="copy-share-link"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span id="copy-share-label">Copy link</span></button>
+            <button id="native-share" class="hidden">Share…</button>
         </div>
     </div>
 
     <!-- profile -->
     <div id="profile-modal" class="hidden">
         <div id="profile-panel">
-            <button id="close-profile" aria-label="Close profile">✕</button>
+            <button id="close-profile" aria-label="Close profile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            <h2 class="panel-title">Profile</h2>
             <div id="avatar-section">
                 <div id="avatar-preview">
                     <img id="modal-avatar-img" src="" alt="" class="hidden" />
                     <span id="modal-avatar-initials"></span>
                 </div>
                 <label id="avatar-upload-label">
-                    Change Photo
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                    Change photo
                     <input type="file" id="avatar-upload" accept="image/*" class="hidden" />
                 </label>
             </div>
 
             <div class="profile-field">
-                <label>Username</label>
+                <label for="profile-username">Username</label>
                 <div class="field-row">
                     <input type="text" id="profile-username" />
                     <button id="save-username">Save</button>
@@ -158,14 +167,14 @@
             </div>
 
             <div class="profile-field">
-                <label>Circle Colour</label>
+                <label for="profile-color">Circle colour</label>
                 <div class="field-row">
                     <input type="color" id="profile-color" />
                     <button id="save-color">Save</button>
                 </div>
             </div>
 
-            <button id="logout-btn">Log Out</button>
+            <button id="logout-btn"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Log out</button>
             <p id="profile-status"></p>
         </div>
     </div>
@@ -173,39 +182,36 @@
     <!-- add friend -->
     <div id="add-friend-modal" class="hidden">
         <div id="add-friend-panel">
-            <button id="close-add-friend" aria-label="Close friends">✕</button>
+            <button id="close-add-friend" aria-label="Close friends"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
             <h2>Friends</h2>
-            
-            <div id="friend-tabs">
-                <button id="tab-add-request" class="friend-tab active">Send Request</button>
-                <button id="tab-requests" class="friend-tab">Requests</button>
-                <button id="tab-friends-list" class="friend-tab">My Friends</button>
+
+            <div id="friend-tabs" role="tablist">
+                <button id="tab-add-request" class="friend-tab active" role="tab">Send request</button>
+                <button id="tab-requests" class="friend-tab" role="tab">Requests</button>
+                <button id="tab-friends-list" class="friend-tab" role="tab">My friends</button>
             </div>
-            
+
             <div id="send-request-section" class="friend-tab-content active">
-                <h3>Send Friend Request</h3>
                 <div class="friend-field">
-                    <label>Username</label>
+                    <label for="friend-username">Username</label>
                     <input type="text" id="friend-username" placeholder="Enter friend's username" />
                 </div>
-                <button id="send-friend-request">Send Request</button>
+                <button id="send-friend-request">Send request</button>
                 <p id="friend-status"></p>
-                
+
                 <div id="pending-sent-section">
-                    <h3>Pending Sent</h3>
+                    <h3>Pending sent</h3>
                     <div id="pending-sent-list"></div>
                     <p id="no-pending-sent-message">No pending requests sent</p>
                 </div>
             </div>
-            
+
             <div id="requests-section" class="friend-tab-content">
-                <h3>Friend Requests</h3>
                 <div id="requests-list"></div>
                 <p id="no-requests-message">No pending friend requests</p>
             </div>
-            
+
             <div id="friends-list-section" class="friend-tab-content">
-                <h3>My Friends</h3>
                 <div id="friends-list"></div>
                 <p id="no-friends-message">No friends yet</p>
             </div>
