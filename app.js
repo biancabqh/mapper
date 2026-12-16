@@ -1,6 +1,41 @@
 const SUPABASE_URL = 'https://tlngsxgivvbxhtojihzu.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbmdzeGdpdnZieGh0b2ppaHp1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY5NjM3MjYsImV4cCI6MjA5MjUzOTcyNn0.wIBL6jU2pezmZ88RuL18_NLnnckIMzMaNcfQXXOY_eA';
 
+// password-recovery links land here with tokens (or an error) in the hash;
+// read it before supabase-js consumes it
+const authHashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+let recoveryPending = authHashParams.get('type') === 'recovery';
+let isRecovery = false;
+const recoveryLinkError = authHashParams.get('error_code') || authHashParams.get('error');
+
+function clearAuthHash() {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+}
+
+function showRecoveryForm() {
+    isRecovery = true;
+    document.getElementById('auth-title').textContent = 'Set new password';
+    document.getElementById('auth-username-field').classList.add('hidden');
+    document.getElementById('auth-email-field').classList.add('hidden');
+    document.getElementById('auth-password-label').textContent = 'New password';
+    document.getElementById('auth-password').autocomplete = 'new-password';
+    document.getElementById('auth-password').value = '';
+    document.getElementById('auth-submit').textContent = 'Set password';
+    document.getElementById('auth-forgot').style.display = 'none';
+    document.getElementById('auth-toggle').style.display = 'none';
+    document.getElementById('auth-error').textContent = '';
+    document.getElementById('auth-screen').style.display = 'flex';
+}
+
+function showExpiredRecoveryLink() {
+    recoveryPending = false;
+    isRecovery = false;
+    clearAuthHash();
+    document.getElementById('auth-screen').style.display = 'flex';
+    document.getElementById('auth-error').textContent =
+        'That reset link has expired or was already used. Enter your email and tap Forgot password for a new one.';
+}
+
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 let tracker = null;
@@ -112,7 +147,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentProfile = null;
     updateProfileButton(null);
 
-    if (session) {
+    if (recoveryPending && session) {
+        // arrived from a password-reset link: set a new password first
+        document.getElementById('app-screen').style.display = 'flex';
+        showRecoveryForm();
+    } else if (recoveryPending || recoveryLinkError) {
+        // expired / already-used reset link
+        document.getElementById('app-screen').style.display = 'flex';
+        showExpiredRecoveryLink();
+    } else if (session) {
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('app-screen').style.display = 'flex';
 
@@ -151,6 +194,33 @@ document.getElementById('auth-toggle').addEventListener('click', () => {
 });
 
 document.getElementById('auth-submit').addEventListener('click', async () => {
+    if (isRecovery) {
+        const newPassword = document.getElementById('auth-password').value;
+        const errEl = document.getElementById('auth-error');
+        errEl.textContent = '';
+        if (!newPassword || newPassword.length < 6) {
+            errEl.textContent = 'Please enter a new password (at least 6 characters).';
+            return;
+        }
+        const submitBtn = document.getElementById('auth-submit');
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>Setting password';
+        const { error } = await sb.auth.updateUser({ password: newPassword });
+        if (error) {
+            errEl.textContent = error.message;
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Set password';
+            return;
+        }
+        recoveryPending = false;
+        isRecovery = false;
+        clearAuthHash();
+        errEl.style.color = 'var(--primary)';
+        errEl.textContent = 'Password updated. Signing you in…';
+        setTimeout(() => window.location.reload(), 1000);
+        return;
+    }
+
     const email = document.getElementById('auth-email').value.trim();
     const password = document.getElementById('auth-password').value;
     const username = document.getElementById('auth-username').value.trim();
@@ -1513,7 +1583,11 @@ async function openFriendsModal() {
 
 let _lastSignedInUserId = null;
 sb.auth.onAuthStateChange(async (event, session) => {
-    if (event === 'SIGNED_IN' && session) {
+    if (event === 'PASSWORD_RECOVERY') {
+        recoveryPending = true;
+        showRecoveryForm();
+    } else if (event === 'SIGNED_IN' && session) {
+        if (recoveryPending) { showRecoveryForm(); return; }
         if (_lastSignedInUserId === session.user.id) return;
         _lastSignedInUserId = session.user.id;
         document.getElementById('auth-screen').style.display = 'none';
