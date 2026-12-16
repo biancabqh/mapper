@@ -9,6 +9,7 @@
     <meta name="theme-color" content="#9ed3af">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" href="icons/favicon.png">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -30,10 +31,11 @@
 <body class="share-page">
 
     <div id="share-header" class="hidden">
-        <span id="share-title">Shared Map</span>
+        <span id="share-brand"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg></span><span id="share-title">Shared Map</span>
         <a id="share-cta" href="./">Create your own map</a>
     </div>
     <div id="map"></div>
+    <div id="share-loading"><span class="spinner" aria-hidden="true"></span><span>Loading map</span></div>
     <div id="share-message" class="hidden"></div>
 
     <script>
@@ -49,15 +51,19 @@
         );
 
         function showMessage(text) {
+            document.getElementById('share-loading').classList.add('hidden');
             document.getElementById('map').classList.add('hidden');
             const el = document.getElementById('share-message');
             el.textContent = '';
+            const mark = document.createElement('div');
+            mark.className = 'share-message-mark';
+            mark.innerHTML = '<svg viewBox="0 0 512 512" aria-hidden="true"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg>';
             const p = document.createElement('p');
             p.textContent = text;
             const a = document.createElement('a');
             a.href = './';
             a.textContent = 'Go to Mapper';
-            el.append(p, a);
+            el.append(mark, p, a);
             el.classList.remove('hidden');
         }
 
@@ -123,14 +129,14 @@
                 page++;
             }
 
+            document.getElementById('share-loading').classList.add('hidden');
             const map = L.map('map').setView([20, 0], 2);
             L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
                 maxZoom: 17
             }).addTo(map);
 
             if (locations.length === 0) {
-                document.getElementById('share-title').textContent =
-                    `${username} hasn't uncovered anywhere yet.`;
+                showMessage(`${username} hasn't uncovered anywhere yet.`);
                 return;
             }
 

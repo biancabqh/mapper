@@ -153,6 +153,8 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
 
     const submitBtn = document.getElementById('auth-submit');
     submitBtn.disabled = true;
+    submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span>' +
+        (isSignUp ? 'Creating account' : 'Signing in');
     try {
         if (isSignUp) {
             if (!username) { errEl.textContent = 'Please choose a username (you can change it later).'; return; }
@@ -170,6 +172,7 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
         }
     } finally {
         submitBtn.disabled = false;
+        submitBtn.textContent = isSignUp ? 'Sign Up' : 'Sign In';
     }
 });
 
@@ -1222,7 +1225,7 @@ async function openFriendsModal() {
     pendingSentList.innerHTML = '';
     
     if (pendingSent.length === 0) {
-        noPendingSentMsg.style.display = 'block';
+        noPendingSentMsg.style.display = 'flex';
     } else {
         noPendingSentMsg.style.display = 'none';
         for (const request of pendingSent) {
@@ -1267,7 +1270,7 @@ async function openFriendsModal() {
     requestsList.innerHTML = '';
     
     if (requests.length === 0) {
-        noRequestsMsg.style.display = 'block';
+        noRequestsMsg.style.display = 'flex';
     } else {
         noRequestsMsg.style.display = 'none';
         for (const request of requests) {
@@ -1333,7 +1336,7 @@ async function openFriendsModal() {
             'Your map is better with friends on it.'
         ];
         noFriendsMsg.textContent = noFriendsMessages[Math.floor(Math.random() * noFriendsMessages.length)];
-        noFriendsMsg.style.display = 'block';
+        noFriendsMsg.style.display = 'flex';
     } else {
         noFriendsMsg.style.display = 'none';
         for (const friendship of friends) {

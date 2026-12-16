@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#9ed3af">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" href="icons/favicon.png">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -21,7 +22,7 @@
     <!-- auth (logged out) -->
     <div id="auth-screen">
         <div id="auth-box">
-            <p class="auth-brand">Mapper</p>
+            <p class="auth-brand"><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></p>
             <p class="auth-tagline">Explore the world and uncover the map</p>
             <h2 id="auth-title">Sign In</h2>
             <input type="email" id="auth-email" placeholder="Email" autocomplete="email" />
@@ -80,7 +81,7 @@
             </div>
 
             <div class="header-title">
-                <h1>Mapper</h1>
+                <h1><span class="wordmark"><svg class="wordmark-pin" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path d="M256 468 C256 468 96 318 96 196 a160 160 0 1 1 320 0 C416 318 256 468 256 468 Z" fill="#1d6a43"/><circle cx="256" cy="196" r="72" fill="#eef7f0"/><circle cx="256" cy="196" r="30" fill="#1d6a43"/></svg><span class="wordmark-text">Mapper<span class="wordmark-dot">.</span></span></span></h1>
                 <p>Explore the world and uncover the map</p>
             </div>
             <button id="profile-btn" title="Profile">
@@ -126,10 +127,10 @@
 
             </div>
             <div id="map">
-                <div id="map-loading">Loading map...</div>
+                <div id="map-loading"><span class="spinner" aria-hidden="true"></span><span>Loading map</span></div>
             </div>
             <div class="info">
-                <p>Current Location: <span id="coords">Not found</span></p>
+                <p>Current Location: <span id="coords">Finding your location…</span></p>
             </div>
         </div>
     </div>
