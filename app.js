@@ -976,7 +976,10 @@ class MapTracker {
             let text = found === 'me' ? '' : found;
             if (timestampsEnabled && foundTs) {
                 const d = new Date(foundTs);
-                const ts = d.toLocaleString();
+                const ts = d.toLocaleString(undefined, {
+                    month: 'short', day: 'numeric', year: 'numeric',
+                    hour: 'numeric', minute: '2-digit'
+                });
                 text = text ? `${text} · ${ts}` : ts;
             }
             if (text) {
