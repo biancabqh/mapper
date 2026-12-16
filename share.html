@@ -6,6 +6,13 @@
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0" />
 
+    <meta name="theme-color" content="#9ed3af">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Mapper">
     <title>Shared Map</title>
 
     <link rel="stylesheet"
@@ -30,16 +37,20 @@
             justify-content: space-between;
             gap: 1rem;
             padding: 0.6rem 1rem;
-            background: rgba(255, 255, 255, 0.92);
-            font-family: 'Courier New', monospace;
+            background: rgba(255, 255, 255, 0.94);
+            box-shadow: 0 1px 8px rgba(0,0,0,0.12);
+            box-sizing: border-box;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
         }
-        #share-title { font-weight: bold; }
+        #share-title { font-weight: 600; color: #14532d; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .leaflet-top { top: 3.6rem; }
         #share-cta {
-            background: rgb(100, 170, 130);
+            background: #2e7d52;
             color: white;
-            padding: 0.45rem 0.9rem;
-            border-radius: 5px;
-            font-weight: bold;
+            padding: 0.5rem 1rem;
+            border-radius: 999px;
+            font-weight: 600;
+            box-shadow: 0 2px 8px rgba(20,83,45,0.25);
             text-decoration: none;
             white-space: nowrap;
         }
@@ -51,7 +62,7 @@
             align-items: center;
             justify-content: center;
             gap: 1rem;
-            font-family: 'Courier New', monospace;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             text-align: center;
             padding: 1rem;
         }
@@ -184,5 +195,10 @@
             showMessage("Could not load this map. Try again later."));
     </script>
 
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+        }
+    </script>
 </body>
 </html>

@@ -3,6 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#9ed3af">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Mapper">
     <title>Mapper</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
@@ -70,8 +77,10 @@
                 </div>
             </div>
 
-            <h1>Mapper</h1>
-            <p>Explore the world and uncover the map</p>
+            <div class="header-title">
+                <h1>Mapper</h1>
+                <p>Explore the world and uncover the map</p>
+            </div>
             <button id="profile-btn" title="Profile">
                 <img id="profile-avatar" src="" alt="" class="hidden" />
                 <span id="profile-initials"></span>
@@ -205,5 +214,10 @@
     <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
     <script src="app.js"></script>
     <div id="friend-tooltip"></div>
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+        }
+    </script>
 </body>
 </html>

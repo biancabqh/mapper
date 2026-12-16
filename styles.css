@@ -9,7 +9,7 @@
 }
 
 body {
-    font-family: 'Courier New', Courier, monospace;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
     background: rgb(158, 211, 175);
     height: 100vh;
     width: 100vw;
@@ -20,24 +20,16 @@ body {
 }
 
 header {
-    position: relative;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    color: white;
-    margin-bottom: 2vh;
+    gap: 0.75rem;
+    padding: 0.9rem 1.25rem 0.6rem;
+    color: #14532d;
 }
-
-header h1 {
-    font-size: 3.5vw;
-    margin-bottom: 0.5vh;
-    margin-top: 2vh;
-}
-
-header p {
-    font-size: 1.5vw;
-    opacity: 0.9;
-}
+.header-title { text-align: center; min-width: 0; }
+header h1 { font-size: clamp(1.6rem, 4vw, 2.6rem); line-height: 1.1; letter-spacing: -0.02em; }
+header p { font-size: clamp(0.8rem, 1.5vw, 1rem); opacity: 0.75; }
 
 .container {
     flex: 1 1 auto;
@@ -51,14 +43,18 @@ header p {
 }
 
 button {
-    padding: 10px 20px;
+    padding: 0.55rem 1.1rem;
     border: none;
-    border-radius: 5px;
+    border-radius: 999px;
     cursor: pointer;
-    font-size: 1em;
-    font-weight: bold;
-    transition: all 0.3s ease;
+    font: inherit;
+    font-size: 0.95rem;
+    font-weight: 600;
+    transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
+button:hover { transform: translateY(-1px); }
+button:active { transform: translateY(0); }
+button:focus-visible { outline: 3px solid rgba(20, 83, 45, 0.45); outline-offset: 2px; }
 
 /* share */
 #share-modal {
@@ -85,7 +81,7 @@ button {
     flex-direction: column;
     gap: 1rem;
     position: relative;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 #share-panel h2 {
@@ -110,7 +106,7 @@ button {
     padding: 0.6rem 1rem;
     border: 1px solid #ddd;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.9rem;
     text-align: center;
 }
@@ -126,7 +122,7 @@ button {
     width: 100%;
     background: rgb(158,211,175);
     color: white;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     border-radius: 0.5rem;
 }
 
@@ -224,7 +220,7 @@ button {
     align-items: center;
     justify-content: center;
     border-radius: 1vw;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 1.2vw;
     color: white;
     letter-spacing: 0.1em;
@@ -232,12 +228,10 @@ button {
 
 .circular-menu {
     position: absolute;
-    top: calc(-2.5vw - 1.5em);
-    right: 0.5vw;
-    width: 2.5vw;
-    height: 2.5vw;
-    min-width: 3.4vw;
-    min-height: 3.4vw;
+    top: -52px;
+    right: 4px;
+    width: 44px;
+    height: 44px;
     background-color: rgba(255, 255, 255, 0.2);
     border: 2px solid white;
     border-radius: 50%;
@@ -261,16 +255,16 @@ button {
 
 .circular-menu span {
     width: 60%;
-    height: 0.2vw;
+    height: 3px;
     background-color: white;
     border-radius: 1px;
 }
 
 .menu-dropdown {
     position: absolute;
-    top: calc(-2.5vw - 1.5em + 3vw);
-    right: 0.5vw;
-    width: 20vw;
+    top: -4px;
+    right: 4px;
+    width: min(280px, 86vw);
     background-color: rgba(0, 0, 0, 0.8);
     border: 2px solid white;
     border-radius: 0.5vw;
@@ -302,7 +296,7 @@ button {
     grid-template-columns: auto 2.8vw 2vw;
     align-items: center;
     gap: 0.8vw;
-    font-size: 0.9vw;
+    font-size: 0.9rem;
     white-space: nowrap;
     width: 100%;
 }
@@ -392,26 +386,22 @@ button {
 
 /* profile */
 #profile-btn {
-    position: absolute;
-    right: 2vw;
-    top: 50%;
-    transform: translateY(-50%);
-    width: clamp(32px, 4vw, 56px);
-    height: clamp(32px, 4vw, 56px);
+    justify-self: end;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
-    border: 3px solid white;
+    border: 2px solid white;
+    box-shadow: 0 2px 8px rgba(20, 83, 45, 0.25);
     cursor: pointer;
-    font-size: 1.1rem;
-    font-weight: bold;
+    font-size: 1.05rem;
+    font-weight: 700;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     padding: 0;
-    transition: transform 0.2s;
 }
-
-#profile-btn:hover { transform: translateY(-50%) scale(1.1); }
+#profile-btn:hover { transform: scale(1.06); }
 
 #profile-btn.signed-out {
     width: auto;
@@ -423,40 +413,37 @@ button {
 }
 
 #left-buttons {
-    position: absolute;
-    left: 2vw;
-    top: 50%;
-    transform: translateY(-50%);
+    justify-self: start;
     display: flex;
-    gap: 1vw;
-    z-index: 500;
+    gap: 0.5rem;
+    flex-wrap: wrap;
 }
-
 #add-friend-btn, #share-map-btn {
-    position: static;
-    transform: none;
-    background: rgb(158, 211, 175);
-    color: white;
-    padding: 1vw 2vw;
-    border: 3px solid white;
-    border-radius: 5px;
-    font-weight: bold;
+    position: relative;
+    background: white;
+    color: #14532d;
+    border: none;
+    border-radius: 999px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 600;
+    box-shadow: 0 2px 8px rgba(20, 83, 45, 0.2);
 }
-
+#add-friend-btn:hover, #share-map-btn:hover { background: #eefaf2; }
 #friend-request-badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
     background: #e53935;
     color: white;
+    border: 2px solid rgb(158, 211, 175);
     border-radius: 999px;
-    min-width: 1.2em;
-    padding: 0 0.35em;
-    margin-left: 0.4em;
-    font-size: 0.8em;
-    line-height: 1.5;
+    min-width: 1.35em;
+    height: 1.35em;
+    padding: 0 0.3em;
+    font-size: 0.72rem;
+    line-height: 1.35em;
     text-align: center;
-}
-
-#add-friend-btn:hover, #share-map-btn:hover {
-    transform: scale(1.05);
+    box-sizing: border-box;
 }
 
 #profile-avatar {
@@ -467,28 +454,19 @@ button {
 }
 
 @media (max-width: 600px) {
-    #profile-btn {
-        width: 32px;
-        height: 32px;
-    }
+    #profile-btn { width: 38px; height: 38px; }
     #profile-btn.signed-out {
         width: auto;
         height: auto;
         font-size: 0.75rem;
     }
-    /* vw fonts shrink to unreadable on phones; floor them */
-    header h1 {
-        font-size: 1.8rem;
-    }
-    header p {
-        font-size: 0.85rem;
-        text-align: center;
-        padding: 0 4.5rem;
-    }
-    #add-friend-btn, #share-map-btn {
-        padding: 0.5rem 0.7rem;
-        font-size: 0.85rem;
-    }
+    header { padding: 0.7rem 0.75rem 0.5rem; gap: 0.5rem; }
+    header h1 { font-size: 1.45rem; }
+    header p { display: none; }
+    #add-friend-btn, #share-map-btn { padding: 0.45rem 0.8rem; font-size: 0.85rem; }
+    #map, .map-header-container { width: 94vw; }
+    .info { width: 94vw; }
+    .info p { font-size: 0.85rem; margin: 0.6rem 0; }
     body {
         height: 100dvh;
     }
@@ -517,7 +495,7 @@ button {
     flex-direction: column;
     gap: 1.2rem;
     position: relative;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 #close-profile {
@@ -563,7 +541,7 @@ button {
     font-size: 0.85rem;
     color: rgb(100, 170, 130);
     text-decoration: underline;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 .profile-field {
@@ -589,7 +567,7 @@ button {
     padding: 0.5rem 0.75rem;
     border: 1px solid #ddd;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.95rem;
 }
 
@@ -607,7 +585,7 @@ button {
     background: rgb(158, 211, 175);
     color: white;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.9rem;
 }
 
@@ -620,7 +598,7 @@ button {
 #logout-btn {
     background: #eee;
     color: #555;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     border-radius: 0.5rem;
     padding: 0.5rem 1rem;
 }
@@ -654,7 +632,7 @@ button {
     flex-direction: column;
     gap: 1.2rem;
     position: relative;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     overflow-y: auto;
 }
 
@@ -693,7 +671,7 @@ button {
     padding: 0.6rem 1rem;
     border: 1px solid #ddd;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.95rem;
 }
 
@@ -702,7 +680,7 @@ button {
     background: rgb(158, 211, 175);
     color: white;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.9rem;
 }
 
@@ -785,7 +763,7 @@ button {
     border-radius: 3px;
     cursor: pointer;
     font-size: 0.85rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 .friend-request-accept:hover {
@@ -800,7 +778,7 @@ button {
     border-radius: 3px;
     cursor: pointer;
     font-size: 0.85rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 .friend-request-reject:hover {
@@ -820,7 +798,7 @@ button {
     border: none;
     border-bottom: 3px solid transparent;
     cursor: pointer;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.9rem;
     color: #666;
     transition: all 0.3s ease;
@@ -942,7 +920,7 @@ button {
     border-radius: 3px;
     cursor: pointer;
     font-size: 0.8rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 .pending-sent-cancel:hover {
@@ -957,7 +935,7 @@ button {
     border-radius: 3px;
     cursor: pointer;
     font-size: 0.8rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 .friend-remove:hover {
@@ -988,21 +966,21 @@ button {
 
 #auth-box h2 {
     text-align: center;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 #auth-box input {
     padding: 0.6rem 1rem;
     border: 1px solid #ccc;
     border-radius: 0.5rem;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 1rem;
 }
 
 #auth-box button {
     background: rgb(158, 211, 175);
     color: white;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
 }
 
 #auth-forgot {
@@ -1039,7 +1017,7 @@ button {
     color: white;
     padding: 4px 10px;
     border-radius: 6px;
-    font-family: 'Courier New', monospace;
+    font-family: inherit;
     font-size: 0.85rem;
     pointer-events: none;
     z-index: 2000;
