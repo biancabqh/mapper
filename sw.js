@@ -1,11 +1,12 @@
 /* Mapper service worker: offline app shell only.
    Never caches Supabase API/auth responses or map tiles. */
-const CACHE = 'mapper-shell-v2';
+const CACHE = 'mapper-shell-v3';
 const SHELL = [
   './',
   './index.html',
   './share.html',
   './styles.css',
+  './fonts/InterVariable.woff2',
   './app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
