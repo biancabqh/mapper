@@ -517,9 +517,13 @@ header p {
 #auth-screen {
     z-index: 10000;
     display: none;
-    background:
-        radial-gradient(120% 90% at 50% 0%, rgba(158, 211, 175, 0.55), rgba(10, 32, 21, 0) 60%),
-        rgba(10, 32, 21, 0.42);
+    background: #f3efe3;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    align-items: stretch;
+    justify-content: flex-start;
+    padding: 0;
+    animation: none;
 }
 #share-modal { display: none; }
 #share-modal:not(.hidden) { display: flex; }
@@ -551,7 +555,6 @@ header p {
     animation: mapper-pop 0.2s ease;
 }
 #profile-panel { width: 380px; }
-#auth-box { width: 400px; padding: 2.25rem 2rem 1.75rem; gap: 0.875rem; }
 
 #share-panel h2,
 #add-friend-panel h2,
@@ -685,43 +688,70 @@ input:focus {
     min-height: 48px;
 }
 
-/* ---------- auth ---------- */
-.auth-brand-mark {
-    align-self: center;
-    width: 68px;
-    height: 68px;
-    border-radius: 20px;
-    background: linear-gradient(150deg, #2c8a5c, #175737);
-    box-shadow: 0 10px 24px rgba(29, 106, 67, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+/* ---------- auth ----------
+   Paper-map sign-in: solid paper ground, left-aligned form column,
+   drawn fog map as the visual. No card, no blur, no gradient. */
+#auth-box {
+    flex: none;
+    width: 440px;
+    max-width: 100%;
+    max-height: none;
+    background: #f3efe3;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 2.25rem 3rem 2.5rem;
+    gap: 0;
+    overflow-y: auto;
+    animation: none;
 }
-.auth-brand-mark svg { height: 44px; width: auto; }
+.auth-map {
+    flex: 1;
+    min-width: 0;
+    border-left: 1px solid #ddd5bd;
+}
+.auth-map svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
 .auth-brand {
-    text-align: center;
-    font-size: 2rem;
-    font-weight: 780;
-    letter-spacing: -0.03em;
+    font-size: 1.375rem;
+    font-weight: 760;
+    letter-spacing: -0.025em;
     color: var(--ink);
     line-height: 1.1;
-    margin-top: 0.25rem;
-}
-.auth-tagline {
-    text-align: center;
-    font-size: var(--text-md);
-    font-weight: 500;
-    color: var(--muted);
-    margin-top: -0.5rem;
-    margin-bottom: 0.75rem;
 }
 #auth-box h2 {
-    font-size: 1.125rem;
-    font-weight: 700;
+    font-size: 1.75rem;
+    font-weight: 720;
     letter-spacing: -0.02em;
     color: var(--ink);
+    margin-top: auto;
+    padding-top: 3rem;
 }
-#auth-submit { margin-top: 0.375rem; }
+#auth-box .auth-field { margin-top: 1.375rem; }
+#auth-box .auth-field label {
+    font-size: 0.75rem;
+    font-weight: 650;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+}
+#auth-box input {
+    border: 1.5px solid #c4bda3;
+    border-radius: 8px;
+    background: #fffdf6;
+}
+#auth-box input:focus {
+    border-color: var(--primary);
+    background: #fff;
+}
+#auth-submit {
+    margin-top: 1.625rem;
+    border-radius: 8px;
+    box-shadow: none;
+}
 #auth-submit .spinner {
     width: 1.05rem;
     height: 1.05rem;
@@ -733,19 +763,39 @@ input:focus {
     background: transparent;
     color: var(--primary);
     min-height: 44px;
-    padding: 0.5rem 0.75rem;
+    padding: 0.5rem 0;
+    margin-top: 0.5rem;
     font-size: var(--text-md);
     font-weight: 600;
-    align-self: center;
+    align-self: flex-start;
+    text-decoration: underline;
+    text-underline-offset: 3px;
 }
-#auth-forgot:hover { background: var(--mint-softer); transform: none; text-decoration: underline; text-underline-offset: 3px; }
+#auth-forgot:hover { background: transparent; transform: none; color: var(--primary-hover); }
 #auth-error {
     color: var(--danger);
     font-size: var(--text-sm);
     font-weight: 550;
-    text-align: center;
     min-height: 1.25rem;
     line-height: 1.4;
+    margin-top: 0.25rem;
+    margin-bottom: auto;
+}
+@media (max-width: 760px) {
+    #auth-screen { flex-direction: column-reverse; }
+    .auth-map {
+        flex: none;
+        height: 30dvh;
+        border-left: none;
+        border-bottom: 1px solid #ddd5bd;
+    }
+    #auth-box {
+        flex: 1;
+        width: 100%;
+        padding: 1.5rem 1.5rem 2rem;
+    }
+    #auth-box h2 { margin-top: 0; padding-top: 1.75rem; }
+    #auth-error { margin-bottom: 0; }
 }
 
 /* ---------- share panel ---------- */
@@ -1273,7 +1323,6 @@ input:focus {
         border-radius: var(--radius-xl) var(--radius-xl) 0 0;
         padding: 1.5rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
     }
-    #auth-box { padding: 2rem 1.5rem 1.5rem; }
     .friend-tab-content.active { max-height: 56vh; }
 
     .leaflet-control-attribution {
