@@ -1,6 +1,6 @@
 /* Mapper service worker: offline app shell only.
    Never caches Supabase API/auth responses or map tiles. */
-const CACHE = 'mapper-shell-v1';
+const CACHE = 'mapper-shell-v2';
 const SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
+  './icons/favicon.png',
 ];
 
 self.addEventListener('install', (event) => {
