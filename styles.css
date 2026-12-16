@@ -461,7 +461,7 @@ button:focus-visible { outline: 3px solid rgba(20, 83, 45, 0.45); outline-offset
         font-size: 0.75rem;
     }
     header { padding: 0.7rem 0.75rem 0.5rem; gap: 0.5rem; }
-    header h1 { font-size: 1.45rem; }
+    header h1 { font-size: 1.55rem; }
     header p { display: none; }
     #add-friend-btn, #share-map-btn { padding: 0.45rem 0.8rem; font-size: 0.85rem; }
     #map, .map-header-container { width: 94vw; }
