@@ -180,6 +180,25 @@
                 </button>
             </div>
 
+            <div id="bubble-editor" class="hidden" role="dialog" aria-label="Privacy bubble">
+                <div class="bubble-editor-head">
+                    <h2 id="bubble-editor-title">Privacy bubble</h2>
+                    <span>Tap map to place</span>
+                </div>
+                <div class="bubble-editor-field">
+                    <label for="bubble-name">Name</label>
+                    <input type="text" id="bubble-name" placeholder="Home" autocomplete="off" />
+                </div>
+                <div class="bubble-editor-field">
+                    <label for="bubble-radius">Radius <span id="bubble-radius-value">500 m</span></label>
+                    <input type="range" id="bubble-radius" min="100" max="5000" step="50" value="500" />
+                </div>
+                <div class="bubble-editor-actions">
+                    <button type="button" id="bubble-cancel">Cancel</button>
+                    <button type="button" id="bubble-save">Save bubble</button>
+                </div>
+            </div>
+
             <div class="info" id="location-info" role="button" tabindex="0" aria-label="Show my location">
                 <span class="info-pin" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
                 <p><span class="info-label">Current location</span><span id="coords">Tap to show your location</span></p>
@@ -267,6 +286,22 @@
                         <span class="slider-round"></span>
                     </span>
                     <span id="bg-tracking-status" class="sr-only">OFF</span>
+                </div>
+                <div class="privacy-bubbles">
+                    <div class="privacy-bubbles-head">
+                        <h4>Privacy bubbles</h4>
+                        <button type="button" id="add-privacy-bubble">Add bubble</button>
+                    </div>
+                    <div id="privacy-bubble-list"></div>
+                    <p id="privacy-bubble-empty">No privacy bubbles</p>
+                    <div id="show-bubbles-toggle" class="slider-btn">
+                        <span class="slider-label"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>Show bubbles</span>
+                        <span class="slider-switch">
+                            <input type="checkbox" id="show-bubbles-slider" aria-label="Show bubbles" checked />
+                            <span class="slider-round"></span>
+                        </span>
+                        <span id="show-bubbles-status" class="sr-only">ON</span>
+                    </div>
                 </div>
             </div>
 

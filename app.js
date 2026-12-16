@@ -237,7 +237,10 @@ async function cancelRecovery() {
     isRecovery = false;
     clearAuthHash();
     if (tracker) {
+        tracker.cancelBubbleEdit();
         tracker.userId = null;
+        tracker.loadPrivacyBubbles();
+        tracker.renderPrivacyBubbles();
         tracker.visitedLocations = [];
         tracker.friendsLocations = {};
         tracker._lastTrackedLocation = null;
@@ -271,8 +274,10 @@ function setMapChrome(signedIn) {
     const nativeBg = signedIn && cap && cap.isNativePlatform && cap.isNativePlatform()
         && cap.Plugins && cap.Plugins.BackgroundGeolocation;
     document.getElementById('bg-tracking-toggle').style.display = nativeBg ? 'flex' : 'none';
+    // Settings is for every signed-in user (privacy bubbles); only the
+    // Background tracking toggle inside it is native-only.
     const settingsEl = document.querySelector('.profile-settings');
-    if (settingsEl) settingsEl.style.display = nativeBg ? '' : 'none';
+    if (settingsEl) settingsEl.style.display = signedIn ? '' : 'none';
     if (!signedIn) {
         const badge = document.getElementById('friend-request-badge');
         badge.textContent = '';
@@ -382,9 +387,12 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('profile-modal').style.display = 'none';
     document.getElementById('auth-screen').style.display = 'none';
     if (tracker) {
+        tracker.cancelBubbleEdit();
         tracker.stopForegroundTracking();
         await tracker.stopBackgroundTracking();
         tracker.userId = null;
+        tracker.loadPrivacyBubbles();
+        tracker.renderPrivacyBubbles();
         tracker.visitedLocations = [];
         tracker.friendsLocations = {};
         tracker._lastTrackedLocation = null;
@@ -423,6 +431,8 @@ function openProfileModal() {
         modalInitials.style.display = 'block';
     }
 
+    if (tracker) tracker.renderPrivacyBubbleList();
+
     const note = document.getElementById('username-note');
     const usernameInput = document.getElementById('profile-username');
     const saveUsernameBtn = document.getElementById('save-username');
@@ -430,6 +440,8 @@ function openProfileModal() {
     usernameInput.disabled = false;
     saveUsernameBtn.disabled = false;
 }
+// MapTracker (outside this scope) reopens Profile after saving a bubble
+window.openMapperProfile = openProfileModal;
 
 document.getElementById('profile-btn').addEventListener('click', () => {
     if (currentProfile) {
@@ -569,6 +581,40 @@ if (bgToggle && bgSlider && bgStatus) {
         });
     }
 }
+
+// privacy bubbles (Profile → Settings)
+document.getElementById('add-privacy-bubble').addEventListener('click', () => {
+    if (tracker && currentProfile) tracker.startBubbleEdit();
+});
+const showBubblesToggle = document.getElementById('show-bubbles-toggle');
+const showBubblesSlider = document.getElementById('show-bubbles-slider');
+const showBubblesStatus = document.getElementById('show-bubbles-status');
+if (showBubblesToggle && showBubblesSlider) {
+    showBubblesToggle.addEventListener('click', (e) => {
+        if (e.target !== showBubblesSlider) showBubblesSlider.checked = !showBubblesSlider.checked;
+        try {
+            localStorage.setItem('mapper-show-bubbles', showBubblesSlider.checked ? 'on' : 'off');
+        } catch (err) { /* storage unavailable */ }
+        if (showBubblesStatus) showBubblesStatus.textContent = showBubblesSlider.checked ? 'ON' : 'OFF';
+        if (tracker) tracker.renderPrivacyBubbles();
+    });
+}
+document.getElementById('bubble-radius').addEventListener('input', (e) => {
+    if (!tracker || !tracker.editingBubble) return;
+    tracker.editingBubble.radius = Number(e.target.value);
+    tracker.updateBubbleDraft();
+});
+document.getElementById('bubble-cancel').addEventListener('click', () => {
+    if (tracker) tracker.cancelBubbleEdit();
+    openProfileModal();
+});
+document.getElementById('bubble-save').addEventListener('click', async (e) => {
+    if (!tracker) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try { await tracker.saveBubbleEdit(); }
+    finally { btn.disabled = false; }
+});
 
 // add friend
 document.getElementById('add-friend-btn').addEventListener('click', async () => {
@@ -796,6 +842,13 @@ class MapTracker {
         this.bgWatcherId = null;
         this.heatmapEnabled = false;
         this._lastTrackedLocation = null;
+        this.privacyBubbles = [];
+        this._bubblesLoadedFor = undefined;
+        this.bubbleLayer = null;
+        this.editingBubble = null; // draft {id|null, name, lat, lng, radius}
+        this._draftCircle = null;
+        this._draftMarker = null;
+        this.loadPrivacyBubbles();
         this.init();
     }
 
@@ -841,6 +894,14 @@ class MapTracker {
 
             this.createMaskOverlay();
             this.updateMask();
+            this.bubbleLayer = L.layerGroup().addTo(this.map);
+            this.renderPrivacyBubbles();
+            this.map.on('click', (e) => {
+                if (!this.editingBubble) return;
+                this.editingBubble.lat = e.latlng.lat;
+                this.editingBubble.lng = e.latlng.lng;
+                this.updateBubbleDraft();
+            });
             // During pans, translate the oversized fog/bubble canvas with the
             // map instead of repainting it every frame; redraw once at rest
             // (or sooner if a long pan is about to outrun the padding).
@@ -1161,6 +1222,286 @@ class MapTracker {
         }
     }
 
+    // ---- privacy bubbles ----------------------------------------------
+    // Placeable circles where Mapper won't record. Stored per user in
+    // localStorage (no schema change; works offline and in the native
+    // app). Never sent to friends/share: enforcement is local, before
+    // any point is saved or queued.
+    bubbleStorageKey() {
+        return `mapper-privacy-bubbles:${this.userId}`;
+    }
+
+    loadPrivacyBubbles() {
+        if (this._bubblesLoadedFor === this.userId) return this.privacyBubbles;
+        this._bubblesLoadedFor = this.userId;
+        this.privacyBubbles = [];
+        if (!this.userId) return this.privacyBubbles;
+        try {
+            const raw = JSON.parse(localStorage.getItem(this.bubbleStorageKey()) || '[]');
+            if (Array.isArray(raw)) {
+                this.privacyBubbles = raw.filter(b => b &&
+                    Number.isFinite(b.lat) && Number.isFinite(b.lng) &&
+                    Number.isFinite(b.radius) && b.radius > 0)
+                    .map(b => ({
+                        id: String(b.id || Math.random().toString(36).slice(2)),
+                        name: typeof b.name === 'string' ? b.name.slice(0, 40) : '',
+                        lat: b.lat, lng: b.lng,
+                        radius: Math.min(5000, Math.max(50, b.radius)),
+                    }));
+            }
+        } catch (e) { /* storage unavailable: no bubbles */ }
+        return this.privacyBubbles;
+    }
+
+    savePrivacyBubbles() {
+        if (!this.userId) return;
+        try {
+            localStorage.setItem(this.bubbleStorageKey(), JSON.stringify(this.privacyBubbles));
+        } catch (e) { /* storage unavailable */ }
+    }
+
+    showPrivacyBubbles() {
+        try { return localStorage.getItem('mapper-show-bubbles') !== 'off'; }
+        catch (e) { return true; }
+    }
+
+    static distanceMeters(lat1, lng1, lat2, lng2) {
+        const rad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * rad;
+        const dLng = (lng2 - lng1) * rad;
+        const a = Math.sin(dLat / 2) ** 2 +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+        return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    isInPrivacyBubble(lat, lng, bubbles = null) {
+        if (!this.userId) return false;
+        const list = bubbles || this.loadPrivacyBubbles();
+        return list.some(b =>
+            MapTracker.distanceMeters(lat, lng, b.lat, b.lng) <= b.radius);
+    }
+
+    formatRadius(radius) {
+        return radius < 1000 ? `${Math.round(radius)} m`
+            : `${(radius / 1000).toFixed(radius % 1000 === 0 ? 0 : 1)} km`;
+    }
+
+    renderPrivacyBubbles() {
+        if (!this.map || !this.bubbleLayer) return;
+        this.bubbleLayer.clearLayers();
+        if (!this.userId) return;
+        if (!this.showPrivacyBubbles() && !this.editingBubble) return;
+        for (const bubble of this.privacyBubbles) {
+            if (this.editingBubble && this.editingBubble.id === bubble.id) continue;
+            const circle = L.circle([bubble.lat, bubble.lng], {
+                radius: bubble.radius,
+                color: '#bc3229', weight: 2, dashArray: '6 6',
+                fillColor: '#bc3229', fillOpacity: 0.1,
+                interactive: false,
+            }).addTo(this.bubbleLayer);
+            if (bubble.name) {
+                circle.bindTooltip(bubble.name, {
+                    permanent: true, direction: 'center', offset: [0, -22],
+                    className: 'privacy-bubble-label',
+                });
+            }
+        }
+        if (this.editingBubble) this.updateBubbleDraft();
+    }
+
+    startBubbleEdit(bubble = null) {
+        if (!this.userId || !this.map) return;
+        const center = bubble
+            ? { lat: bubble.lat, lng: bubble.lng }
+            : (this.currentMarker
+                ? this.currentMarker.getLatLng()
+                : this.map.getCenter());
+        this.editingBubble = {
+            id: bubble ? bubble.id : null,
+            name: bubble ? bubble.name : '',
+            lat: center.lat, lng: center.lng,
+            radius: bubble ? bubble.radius : 500,
+        };
+        document.getElementById('profile-modal').style.display = 'none';
+        document.getElementById('bubble-editor-title').textContent =
+            bubble ? 'Edit privacy bubble' : 'Privacy bubble';
+        document.getElementById('bubble-name').value = this.editingBubble.name;
+        const slider = document.getElementById('bubble-radius');
+        slider.value = this.editingBubble.radius;
+        document.getElementById('bubble-radius-value').textContent =
+            this.formatRadius(this.editingBubble.radius);
+        document.getElementById('bubble-editor').classList.remove('hidden');
+        this.map.setView([center.lat, center.lng],
+            Math.max(this.map.getZoom(), 15));
+        this.renderPrivacyBubbles();
+    }
+
+    updateBubbleDraft() {
+        if (!this.map || !this.bubbleLayer || !this.editingBubble) return;
+        const draft = this.editingBubble;
+        if (this._draftCircle) this.bubbleLayer.removeLayer(this._draftCircle);
+        if (this._draftMarker) this.bubbleLayer.removeLayer(this._draftMarker);
+        this._draftCircle = L.circle([draft.lat, draft.lng], {
+            radius: draft.radius,
+            color: '#bc3229', weight: 2.5, dashArray: '6 6',
+            fillColor: '#bc3229', fillOpacity: 0.16,
+            interactive: false,
+        }).addTo(this.bubbleLayer);
+        this._draftMarker = L.marker([draft.lat, draft.lng], {
+            draggable: true,
+            icon: L.divIcon({
+                className: 'bubble-center-icon',
+                html: '<div class="bubble-center-dot"></div>',
+                iconSize: [22, 22], iconAnchor: [11, 11],
+            }),
+        }).addTo(this.bubbleLayer);
+        this._draftMarker.on('drag', (e) => {
+            const ll = e.target.getLatLng();
+            this.editingBubble.lat = ll.lat;
+            this.editingBubble.lng = ll.lng;
+            if (this._draftCircle) this._draftCircle.setLatLng(ll);
+        });
+        const valueEl = document.getElementById('bubble-radius-value');
+        if (valueEl) valueEl.textContent = this.formatRadius(draft.radius);
+    }
+
+    cancelBubbleEdit() {
+        this.editingBubble = null;
+        this._draftCircle = null;
+        this._draftMarker = null;
+        const editor = document.getElementById('bubble-editor');
+        if (editor) editor.classList.add('hidden');
+        this.renderPrivacyBubbles();
+    }
+
+    // Remove own saved points inside a bubble: local list, offline queue,
+    // and Supabase rows (exact circle match on fetched ids, never a
+    // bounding-box delete). Only called after user confirmation.
+    async deleteSavedPointsInside(bubble) {
+        const inside = (lat, lng) =>
+            MapTracker.distanceMeters(lat, lng, bubble.lat, bubble.lng) <= bubble.radius;
+        this.visitedLocations = this.visitedLocations.filter(loc => {
+            const ll = loc.latlng || loc;
+            return !inside(ll.lat, ll.lng);
+        });
+        try {
+            const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
+            localStorage.setItem('mapper-location-queue', JSON.stringify(
+                q.filter(p => p.user_id !== this.userId || !inside(p.lat, p.lng))));
+        } catch (e) { /* storage unavailable */ }
+        const dLat = bubble.radius / 111320;
+        const dLng = bubble.radius /
+            (111320 * Math.max(0.01, Math.cos(bubble.lat * Math.PI / 180)));
+        const { data, error } = await sb.from('visited_locations')
+            .select('id, lat, lng').eq('user_id', this.userId)
+            .gte('lat', bubble.lat - dLat).lte('lat', bubble.lat + dLat)
+            .gte('lng', bubble.lng - dLng).lte('lng', bubble.lng + dLng);
+        if (error) throw error;
+        const ids = (data || []).filter(r => inside(r.lat, r.lng)).map(r => r.id);
+        for (let i = 0; i < ids.length; i += 500) {
+            const { error: delError } = await sb.from('visited_locations')
+                .delete().in('id', ids.slice(i, i + 500));
+            if (delError) throw delError;
+        }
+        this.updateMask();
+        return ids.length;
+    }
+
+    async saveBubbleEdit() {
+        if (!this.userId || !this.editingBubble) return;
+        const draft = { ...this.editingBubble };
+        draft.name = document.getElementById('bubble-name').value.trim().slice(0, 40);
+        draft.radius = Number(document.getElementById('bubble-radius').value) || draft.radius;
+        const pointsInside = this.visitedLocations.filter(loc => {
+            const ll = loc.latlng || loc;
+            return MapTracker.distanceMeters(ll.lat, ll.lng, draft.lat, draft.lng) <= draft.radius;
+        }).length;
+        let status = '';
+        if (pointsInside > 0 &&
+            confirm(`Remove ${pointsInside} saved point${pointsInside === 1 ? '' : 's'} inside this bubble?`)) {
+            try {
+                await this.deleteSavedPointsInside(draft);
+            } catch (e) {
+                status = 'Bubble saved, but saved points inside could not be removed.';
+            }
+        }
+        this.loadPrivacyBubbles();
+        if (draft.id) {
+            this.privacyBubbles = this.privacyBubbles.map(b => b.id === draft.id ? draft : b);
+        } else {
+            draft.id = (crypto.randomUUID ? crypto.randomUUID()
+                : Math.random().toString(36).slice(2));
+            this.privacyBubbles.push(draft);
+        }
+        this.savePrivacyBubbles();
+        // Drop any queued points the new bubble now covers.
+        try {
+            const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
+            localStorage.setItem('mapper-location-queue', JSON.stringify(
+                q.filter(p => p.user_id !== this.userId ||
+                    !this.isInPrivacyBubble(p.lat, p.lng))));
+        } catch (e) { /* storage unavailable */ }
+        if (this._lastTrackedLocation &&
+            this.isInPrivacyBubble(this._lastTrackedLocation.lat, this._lastTrackedLocation.lng)) {
+            this._lastTrackedLocation = null;
+        }
+        this.cancelBubbleEdit();
+        this.renderPrivacyBubbleList();
+        if (window.openMapperProfile) window.openMapperProfile();
+        if (status) document.getElementById('profile-status').textContent = status;
+    }
+
+    deletePrivacyBubble(id) {
+        const bubble = this.loadPrivacyBubbles().find(b => b.id === id);
+        if (!bubble) return;
+        if (!confirm(`Delete privacy bubble${bubble.name ? ` “${bubble.name}”` : ''}?`)) return;
+        this.privacyBubbles = this.privacyBubbles.filter(b => b.id !== id);
+        this.savePrivacyBubbles();
+        this.renderPrivacyBubbles();
+        this.renderPrivacyBubbleList();
+    }
+
+    renderPrivacyBubbleList() {
+        const list = document.getElementById('privacy-bubble-list');
+        const empty = document.getElementById('privacy-bubble-empty');
+        if (!list) return;
+        const bubbles = this.userId ? this.loadPrivacyBubbles() : [];
+        list.innerHTML = '';
+        bubbles.forEach((bubble, i) => {
+            const item = document.createElement('div');
+            item.className = 'privacy-bubble-item';
+            const info = document.createElement('div');
+            info.className = 'privacy-bubble-info';
+            const name = document.createElement('div');
+            name.className = 'privacy-bubble-name';
+            name.textContent = bubble.name || `Bubble ${i + 1}`;
+            const radius = document.createElement('div');
+            radius.className = 'privacy-bubble-radius';
+            radius.textContent = this.formatRadius(bubble.radius);
+            info.append(name, radius);
+            const actions = document.createElement('div');
+            actions.className = 'privacy-bubble-actions';
+            const edit = document.createElement('button');
+            edit.type = 'button';
+            edit.className = 'privacy-bubble-edit';
+            edit.textContent = 'Edit';
+            edit.addEventListener('click', () => this.startBubbleEdit(bubble));
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'privacy-bubble-delete';
+            del.textContent = 'Delete';
+            del.addEventListener('click', () => this.deletePrivacyBubble(bubble.id));
+            actions.append(edit, del);
+            item.append(info, actions);
+            list.appendChild(item);
+        });
+        if (empty) empty.style.display = bubbles.length ? 'none' : '';
+        const slider = document.getElementById('show-bubbles-slider');
+        const status = document.getElementById('show-bubbles-status');
+        if (slider) slider.checked = this.showPrivacyBubbles();
+        if (status) status.textContent = this.showPrivacyBubbles() ? 'ON' : 'OFF';
+    }
+
     async loadLocationsFromDB() {
         if (!this.userId) {
             return;
@@ -1193,7 +1534,11 @@ class MapTracker {
         // assign a fresh array so overlapping loads can't duplicate locations
         // (keep spots tracked live while the query was running)
         const liveSpots = this.visitedLocations.filter(l => l.ts >= loadStartedAt);
-        this.visitedLocations = allData.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at })).concat(liveSpots);
+        // Points inside a privacy bubble are never shown as uncovered.
+        this.visitedLocations = allData
+            .filter(row => !this.isInPrivacyBubble(row.lat, row.lng))
+            .map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
+            .concat(liveSpots.filter(l => !this.isInPrivacyBubble(l.latlng.lat, l.latlng.lng)));
         this.updateMask();
     }
 
@@ -1261,6 +1606,7 @@ class MapTracker {
 
     async saveLocationToDB(lat, lng) {
         if (!this.userId) return;
+        if (this.isInPrivacyBubble(lat, lng)) return;
 
         const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
         if (this.pendingSave.has(key)) return;
@@ -1279,6 +1625,7 @@ class MapTracker {
     }
 
     queueLocation(lat, lng) {
+        if (this.isInPrivacyBubble(lat, lng)) return;
         try {
             const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
             q.push({ user_id: this.userId, lat, lng });
@@ -1291,12 +1638,20 @@ class MapTracker {
         let q;
         try { q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]'); }
         catch (e) { return; }
-        const mine = q.filter(p => p.user_id === this.userId);
-        if (!mine.length) return;
+        // Queued points inside a privacy bubble are dropped, never sent.
+        const mine = q.filter(p => p.user_id === this.userId &&
+            !this.isInPrivacyBubble(p.lat, p.lng));
+        const rest = q.filter(p => p.user_id !== this.userId);
+        if (!mine.length) {
+            if (rest.length !== q.length) {
+                try { localStorage.setItem('mapper-location-queue', JSON.stringify(rest)); }
+                catch (e) { /* storage unavailable */ }
+            }
+            return;
+        }
         try {
             const { error } = await sb.from('visited_locations').insert(mine);
             if (error) return;
-            const rest = q.filter(p => p.user_id !== this.userId);
             localStorage.setItem('mapper-location-queue', JSON.stringify(rest));
         } catch (e) { /* still offline: keep queue */ }
     }
@@ -1356,6 +1711,9 @@ class MapTracker {
     
     addVisitedLocation(lat, lon) {
         if (!this.userId) return;
+        // Privacy bubbles: foreground, background and Shift+drag debug
+        // all funnel through here, so nothing inside is ever recorded.
+        if (this.isInPrivacyBubble(lat, lon)) return;
         // add location if not too close to prev
         const isNew = !this._lastTrackedLocation || this.calculateDistance(this._lastTrackedLocation.lat, this._lastTrackedLocation.lng, lat, lon) > 0.0001;
 
@@ -1939,6 +2297,8 @@ sb.auth.onAuthStateChange(async (event, session) => {
         if (tracker) {
             tracker.stopGuestLocation();
             tracker.userId = session.user.id;
+            tracker.loadPrivacyBubbles();
+            tracker.renderPrivacyBubbles();
             tracker.visitedLocations = [];
             tracker.friendsLocations = {};
             tracker._lastTrackedLocation = null;
@@ -1974,9 +2334,12 @@ sb.auth.onAuthStateChange(async (event, session) => {
         if (window.setMapperChrome) window.setMapperChrome(false);
 
         if (tracker) {
+            tracker.cancelBubbleEdit();
             tracker.stopForegroundTracking();
             tracker.stopBackgroundTracking();
             tracker.userId = null;
+            tracker.loadPrivacyBubbles();
+            tracker.renderPrivacyBubbles();
             tracker.visitedLocations = [];
             tracker.friendsLocations = {};
             tracker._lastTrackedLocation = null;
@@ -2103,6 +2466,11 @@ document.addEventListener("click", (e) => {
 // Escape closes whichever modal is open
 document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (tracker && tracker.editingBubble) {
+        tracker.cancelBubbleEdit();
+        openProfileModal();
+        return;
+    }
     ['profile-modal', 'add-friend-modal'].forEach(id => {
         document.getElementById(id).style.display = 'none';
     });

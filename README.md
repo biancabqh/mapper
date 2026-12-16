@@ -126,3 +126,10 @@ Notes:
   out stops it. The web/PWA version is foreground-only, unchanged.
   Sideloadly build steps above are unchanged — `pod install` in the
   workflow picks the plugin up automatically.
+- **Privacy bubbles:** Profile → Settings → Privacy bubbles. Place a
+  circle (tap map, drag centre, radius slider) where Mapper won't record
+  location — foreground, background and offline-queue points inside are
+  dropped before saving. Saving a bubble over already-saved points asks
+  before removing them. Bubbles are stored per user in localStorage on
+  that device only (no database table), so they don't sync between
+  devices and are never shown to friends or on share links.

@@ -1060,6 +1060,136 @@ input:focus {
 .profile-settings .slider-btn { padding: 0.375rem 0; }
 .profile-settings .slider-btn:hover { background: transparent; }
 
+/* privacy bubbles */
+.privacy-bubbles {
+    border-top: 1px solid var(--border);
+    padding-top: 0.875rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+.privacy-bubbles-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+.privacy-bubbles-head h4 {
+    font-size: var(--text-md);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+}
+#add-privacy-bubble {
+    min-height: 44px;
+    padding: 0 1rem;
+    background: var(--primary);
+    color: #fff;
+    font-size: var(--text-sm);
+    font-weight: 650;
+}
+#add-privacy-bubble:hover { background: var(--primary-hover); }
+#privacy-bubble-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.privacy-bubble-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+    background: var(--danger-soft);
+    border: 1px solid #f0d4d1;
+    border-radius: 16px;
+}
+.privacy-bubble-info { min-width: 0; }
+.privacy-bubble-name {
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.privacy-bubble-radius { font-size: var(--text-xs); color: var(--muted); font-weight: 600; }
+.privacy-bubble-actions { display: flex; gap: 0.4375rem; flex: none; }
+.privacy-bubble-actions button {
+    min-height: 44px;
+    padding: 0 0.875rem;
+    font-size: var(--text-sm);
+    font-weight: 650;
+}
+.privacy-bubble-edit { background: #fff; color: var(--primary); }
+.privacy-bubble-delete { background: #fff; color: var(--danger); }
+#privacy-bubble-empty {
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 550;
+    padding: 0.25rem 0;
+}
+#bubble-editor {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(var(--chrome-inset) + 76px + env(safe-area-inset-bottom, 0px));
+    width: min(380px, calc(100vw - 2rem));
+    background: var(--glass);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-float);
+    padding: 1rem;
+    z-index: 1001;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    animation: mapper-pop 0.16s ease;
+}
+#bubble-editor.hidden { display: none; }
+.bubble-editor-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+.bubble-editor-head h2 { font-size: var(--text-lg); font-weight: 720; letter-spacing: -0.02em; }
+.bubble-editor-head span { font-size: var(--text-xs); font-weight: 650; color: var(--muted); white-space: nowrap; }
+.bubble-editor-field { display: flex; flex-direction: column; gap: 0.375rem; }
+.bubble-editor-field label {
+    font-size: var(--text-sm);
+    font-weight: 650;
+    color: var(--ink-2);
+    display: flex;
+    justify-content: space-between;
+}
+#bubble-radius-value { color: var(--primary); }
+#bubble-radius { width: 100%; min-height: 44px; accent-color: var(--danger); cursor: pointer; }
+.bubble-editor-actions { display: flex; gap: 0.5rem; }
+.bubble-editor-actions button { flex: 1; min-height: 48px; border-radius: var(--radius-md); font-weight: 650; }
+#bubble-cancel { background: var(--mint-soft); color: var(--ink-2); }
+#bubble-save { background: var(--primary); color: #fff; }
+#bubble-save:hover { background: var(--primary-hover); }
+.bubble-center-icon { background: transparent; border: none; }
+.bubble-center-dot {
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    background: #fff;
+    border: 3px solid var(--danger);
+    box-shadow: var(--shadow-control);
+    cursor: grab;
+}
+.leaflet-tooltip.privacy-bubble-label {
+    background: rgba(255, 255, 255, 0.9);
+    border: 1px solid #f0d4d1;
+    border-radius: var(--radius-pill);
+    box-shadow: var(--shadow-control);
+    color: var(--danger);
+    font-family: var(--font);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    padding: 2px 8px;
+}
+.leaflet-tooltip.privacy-bubble-label::before { display: none; }
+
 #logout-btn {
     width: 100%;
     min-height: 50px;
