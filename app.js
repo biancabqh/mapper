@@ -122,10 +122,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateProfileButton(currentProfile);
         updateFriendRequestBadge();
+        tracker.startBackgroundTracking();
     } else {
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('app-screen').style.display = 'flex';
     }
+    window.addEventListener('online', () => { if (tracker) tracker.flushLocationQueue(); });
 
 
 // auth (sign in only)
@@ -145,7 +147,7 @@ document.getElementById('auth-submit').addEventListener('click', async () => {
         if (error) { errEl.textContent = error.message; return; }
     } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Sign In';
+        submitBtn.textContent = 'Sign in';
     }
 });
 
@@ -170,6 +172,7 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('profile-modal').style.display = 'none';
     document.getElementById('auth-screen').style.display = 'none';
     if (tracker) {
+        await tracker.stopBackgroundTracking();
         tracker.visitedLocations = [];
         tracker._lastTrackedLocation = null;
         tracker.updateMask();
@@ -293,6 +296,29 @@ if (timestampsToggle) {
         timestampsEnabled = timestampsSlider.checked;
         timestampsStatus.textContent = timestampsEnabled ? 'ON' : 'OFF';
     });
+}
+
+// background tracking toggle (native app only; stays hidden on web)
+const bgToggle = document.getElementById('bg-tracking-toggle');
+const bgSlider = document.getElementById('bg-tracking-slider');
+const bgStatus = document.getElementById('bg-tracking-status');
+if (bgToggle && bgSlider && bgStatus) {
+    const cap = window.Capacitor;
+    const native = cap && cap.isNativePlatform && cap.isNativePlatform()
+        && cap.Plugins && cap.Plugins.BackgroundGeolocation;
+    if (native) {
+        bgToggle.style.display = 'flex';
+        bgSlider.checked = localStorage.getItem('mapper-bg-tracking') !== 'off';
+        bgStatus.textContent = bgSlider.checked ? 'ON' : 'OFF';
+        bgToggle.addEventListener('click', async (e) => {
+            if (e.target !== bgSlider) bgSlider.checked = !bgSlider.checked;
+            bgStatus.textContent = bgSlider.checked ? 'ON' : 'OFF';
+            localStorage.setItem('mapper-bg-tracking', bgSlider.checked ? 'on' : 'off');
+            if (!tracker) return;
+            if (bgSlider.checked) tracker.startBackgroundTracking();
+            else await tracker.stopBackgroundTracking();
+        });
+    }
 }
 
 // add friend
@@ -488,6 +514,7 @@ class MapTracker {
         this.friendsLocations = {}; // {friendId: {color, locations: []}}
         this.maskCanvas = null;
         this.pendingSave = new Set();
+        this.bgWatcherId = null;
         this.heatmapEnabled = false;
         this._lastTrackedLocation = null;
         this.init();
@@ -902,13 +929,97 @@ class MapTracker {
 
     async saveLocationToDB(lat, lng) {
         if (!this.userId) return;
-        
+
         const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
         if (this.pendingSave.has(key)) return;
         this.pendingSave.add(key);
 
-        const { data, error } = await sb.from('visited_locations').insert({ user_id: this.userId, lat, lng });
-        this.pendingSave.delete(key);
+        try {
+            const { error } = await sb.from('visited_locations').insert({ user_id: this.userId, lat, lng });
+            if (error) throw error;
+        } catch (e) {
+            // offline / backgrounded before the request finished: queue
+            // the point and flush it next time we're online or reopen
+            this.queueLocation(lat, lng);
+        } finally {
+            this.pendingSave.delete(key);
+        }
+    }
+
+    queueLocation(lat, lng) {
+        try {
+            const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
+            q.push({ user_id: this.userId, lat, lng });
+            localStorage.setItem('mapper-location-queue', JSON.stringify(q.slice(-2000)));
+        } catch (e) { /* storage unavailable: drop */ }
+    }
+
+    async flushLocationQueue() {
+        if (!this.userId) return;
+        let q;
+        try { q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]'); }
+        catch (e) { return; }
+        const mine = q.filter(p => p.user_id === this.userId);
+        if (!mine.length) return;
+        try {
+            const { error } = await sb.from('visited_locations').insert(mine);
+            if (error) return;
+            const rest = q.filter(p => p.user_id !== this.userId);
+            localStorage.setItem('mapper-location-queue', JSON.stringify(rest));
+        } catch (e) { /* still offline: keep queue */ }
+    }
+
+    // Background tracking (native iOS app only; web/PWA never see the
+    // plugin and keep foreground-only behaviour).
+    backgroundPlugin() {
+        const cap = window.Capacitor;
+        if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) return null;
+        return (cap.Plugins && cap.Plugins.BackgroundGeolocation) || null;
+    }
+
+    backgroundTrackingEnabled() {
+        return localStorage.getItem('mapper-bg-tracking') !== 'off';
+    }
+
+    async startBackgroundTracking() {
+        const plugin = this.backgroundPlugin();
+        if (!plugin || !this.userId || this.bgWatcherId) return;
+        if (!this.backgroundTrackingEnabled()) return;
+        this.flushLocationQueue();
+        try {
+            this.bgWatcherId = await plugin.addWatcher(
+                {
+                    backgroundMessage: 'Mapper is uncovering the map. Pause in Map layers.',
+                    backgroundTitle: 'Mapper',
+                    requestPermissions: true,
+                    stale: false,
+                    distanceFilter: 75
+                },
+                (location, error) => {
+                    if (error) {
+                        if (error.code === 'NOT_AUTHORIZED') {
+                            const el = document.getElementById('coords');
+                            if (el && !this.currentMarker) {
+                                el.textContent = 'Location blocked — allow location to uncover the map';
+                            }
+                        }
+                        return;
+                    }
+                    if (!location || !this.userId) return;
+                    this.addVisitedLocation(location.latitude, location.longitude);
+                }
+            );
+        } catch (e) {
+            this.bgWatcherId = null;
+        }
+    }
+
+    async stopBackgroundTracking() {
+        const plugin = this.backgroundPlugin();
+        if (plugin && this.bgWatcherId) {
+            try { await plugin.removeWatcher({ id: this.bgWatcherId }); } catch (e) { /* already gone */ }
+        }
+        this.bgWatcherId = null;
     }
     
     addVisitedLocation(lat, lon) {
@@ -1394,6 +1505,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
         document.getElementById('menu-btn').style.display = 'flex';
         updateProfileButton(currentProfile);
         updateFriendRequestBadge();
+        if (tracker) tracker.startBackgroundTracking();
     } else if (event === 'SIGNED_OUT') {
         document.getElementById('auth-screen').style.display = 'none';
         document.getElementById('profile-modal').style.display = 'none';
@@ -1408,6 +1520,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
         document.getElementById('share-map-btn').style.display = 'none';
         
         if (tracker) {
+            tracker.stopBackgroundTracking();
             tracker.userId = null;
             tracker.visitedLocations = [];
             tracker.friendsLocations = {};

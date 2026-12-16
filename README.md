@@ -117,3 +117,12 @@ Notes:
   (`com.biancabqh.mapper://`) to Supabase Auth redirect URLs.
 - Location permission text is set in `ios/App/App/Info.plist`
   (`NSLocationWhenInUseUsageDescription`).
+- **Background tracking (iOS app only):** the native app keeps uncovering
+  the map when closed, via `@capacitor-community/background-geolocation`
+  (75 m distance filter, points queue offline and flush later). It needs
+  location permission set to **Always** (iOS asks after first use; if you
+  pick "While Using", background uncovering won't happen). It costs some
+  battery. Pause it any time in Map layers → Background tracking; signing
+  out stops it. The web/PWA version is foreground-only, unchanged.
+  Sideloadly build steps above are unchanged — `pod install` in the
+  workflow picks the plugin up automatically.
