@@ -164,7 +164,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('auth-screen').style.display = 'none';
         setMapChrome(false);
     }
-    window.addEventListener('online', () => { if (tracker) tracker.flushLocationQueue(); });
+    window.addEventListener('online', () => { if (tracker) tracker.onForegroundResume(); });
 
 
 // auth
@@ -416,6 +416,7 @@ function openProfileModal() {
 
     if (tracker) tracker.renderPrivacyBubbleList();
     renderSharingSettings();
+    renderBgDiagnostics();
 
     const note = document.getElementById('username-note');
     const usernameInput = document.getElementById('profile-username');
@@ -824,6 +825,10 @@ class MapTracker {
         this.maskCanvas = null;
         this.pendingSave = new Set();
         this.bgWatcherId = null;
+        this._bgStarting = null;
+        this._flushInFlight = null;
+        this._flushAgain = false;
+        this._maskDirty = false;
         this.heatmapEnabled = false;
         this._lastTrackedLocation = null;
         this.privacyBubbles = [];
@@ -1653,7 +1658,11 @@ class MapTracker {
             .filter(row => !this.isInPrivacyBubble(row.lat, row.lng))
             .map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
             .concat(liveSpots.filter(l => !this.isInPrivacyBubble(l.latlng.lat, l.latlng.lng)));
+        // Points recorded while the app was closed/backgrounded may still
+        // be in the upload queue: show their circles now, upload or not.
+        this.mergeQueuedIntoVisited();
         this.updateMask();
+        this.flushLocationQueue();
     }
 
     async loadFriendsLocations() {
@@ -1926,9 +1935,10 @@ class MapTracker {
     addManualVisited(lat, lng) {
         if (!this.userId) return false;
         if (this.isInPrivacyBubble(lat, lng)) return false;
-        this.visitedLocations.push({ latlng: L.latLng(lat, lng), ts: new Date().toISOString() });
+        const ts = new Date().toISOString();
+        this.visitedLocations.push({ latlng: L.latLng(lat, lng), ts });
         this.updateMask();
-        this.saveLocationToDB(lat, lng);
+        this.saveLocationToDB(lat, lng, ts);
         return true;
     }
 
@@ -1974,56 +1984,155 @@ class MapTracker {
         return action;
     }
 
-    async saveLocationToDB(lat, lng) {
-        if (!this.userId) return;
-        if (this.isInPrivacyBubble(lat, lng)) return;
-
-        const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
-        if (this.pendingSave.has(key)) return;
-        this.pendingSave.add(key);
-
-        try {
-            const { error } = await sb.from('visited_locations').insert({ user_id: this.userId, lat, lng });
-            if (error) throw error;
-        } catch (e) {
-            // offline / backgrounded before the request finished: queue
-            // the point and flush it next time we're online or reopen
-            this.queueLocation(lat, lng);
-        } finally {
-            this.pendingSave.delete(key);
-        }
-    }
-
-    queueLocation(lat, lng) {
-        if (this.isInPrivacyBubble(lat, lng)) return;
+    // ---- location upload queue (write-ahead) --------------------------
+    // Every recorded point is written to the localStorage queue FIRST,
+    // synchronously, before any network attempt. Background inserts can
+    // be suspended mid-flight or the app terminated before they settle;
+    // queueing only on failure lost those points. Flush removes entries
+    // only after Supabase confirms the insert.
+    readLocationQueue() {
         try {
             const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
-            q.push({ user_id: this.userId, lat, lng });
-            localStorage.setItem('mapper-location-queue', JSON.stringify(q.slice(-2000)));
-        } catch (e) { /* storage unavailable: drop */ }
+            return Array.isArray(q) ? q : [];
+        } catch (e) { return []; }
+    }
+
+    writeLocationQueue(q) {
+        try { localStorage.setItem('mapper-location-queue', JSON.stringify(q.slice(-2000))); }
+        catch (e) { /* storage unavailable */ }
+        renderBgDiagnostics();
+    }
+
+    queueLocation(lat, lng, ts = null) {
+        if (!this.userId || this.isInPrivacyBubble(lat, lng)) return false;
+        const created_at = ts || new Date().toISOString();
+        const q = this.readLocationQueue();
+        const dupe = q.some(p => p.user_id === this.userId &&
+            Math.abs(p.lat - lat) < 1e-9 && Math.abs(p.lng - lng) < 1e-9 &&
+            p.created_at === created_at);
+        if (!dupe) {
+            q.push({ user_id: this.userId, lat, lng, created_at });
+            this.writeLocationQueue(q);
+        }
+        return true;
+    }
+
+    // Kept name: queue the point, then try to upload the queue.
+    async saveLocationToDB(lat, lng, ts = null) {
+        if (!this.queueLocation(lat, lng, ts)) return;
+        this.flushLocationQueue();
+    }
+
+    // Show queued (not yet uploaded) points as circles right away.
+    mergeQueuedIntoVisited() {
+        if (!this.userId) return 0;
+        const keyOf = (lat, lng, ts) =>
+            `${Number(lat).toFixed(5)},${Number(lng).toFixed(5)},${Math.floor((Date.parse(ts) || 0) / 1000)}`;
+        const seen = new Set(this.visitedLocations.map(l => {
+            const ll = l.latlng || l;
+            return keyOf(ll.lat, ll.lng, l.ts);
+        }));
+        let added = 0;
+        for (const p of this.readLocationQueue()) {
+            if (p.user_id !== this.userId) continue;
+            if (this.isInPrivacyBubble(p.lat, p.lng)) continue;
+            const ts = p.created_at || new Date().toISOString();
+            const key = keyOf(p.lat, p.lng, ts);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            this.visitedLocations.push({ latlng: L.latLng(p.lat, p.lng), ts });
+            added++;
+        }
+        if (added && !document.hidden) this.updateMask();
+        else if (added) this._maskDirty = true;
+        return added;
     }
 
     async flushLocationQueue() {
         if (!this.userId) return;
-        let q;
-        try { q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]'); }
-        catch (e) { return; }
+        if (this._flushInFlight) { this._flushAgain = true; return this._flushInFlight; }
+        const run = (async () => {
+            do {
+                this._flushAgain = false;
+                await this.flushLocationQueueOnce();
+            } while (this._flushAgain && this.userId);
+        })();
+        this._flushInFlight = run;
+        try { await run; } finally {
+            if (this._flushInFlight === run) this._flushInFlight = null;
+        }
+    }
+
+    async flushLocationQueueOnce() {
+        if (!this.userId) return;
+        const q = this.readLocationQueue();
         // Queued points inside a privacy bubble are dropped, never sent.
         const mine = q.filter(p => p.user_id === this.userId &&
             !this.isInPrivacyBubble(p.lat, p.lng));
-        const rest = q.filter(p => p.user_id !== this.userId);
-        if (!mine.length) {
-            if (rest.length !== q.length) {
-                try { localStorage.setItem('mapper-location-queue', JSON.stringify(rest)); }
-                catch (e) { /* storage unavailable */ }
+        const dropped = q.filter(p => p.user_id === this.userId &&
+            this.isInPrivacyBubble(p.lat, p.lng));
+        if (dropped.length) {
+            this.writeLocationQueue(q.filter(p => !dropped.includes(p)));
+        }
+        if (!mine.length) { renderBgDiagnostics(); return; }
+        try {
+            // Refresh an expired access token first: timers are suspended
+            // in the background, so the token is often stale by the time
+            // a background point tries to upload.
+            const { error: sessionError } = await sb.auth.getSession();
+            if (sessionError) throw sessionError;
+            let { error } = await sb.from('visited_locations').insert(mine);
+            if (error && mine.some(p => p.created_at) &&
+                (error.code === 'PGRST204' || error.code === '42703' ||
+                 /created_at/.test(error.message || ''))) {
+                // created_at may be server-owned in some setups: retry
+                // without it rather than wedging the queue forever.
+                const stripped = mine.map(({ user_id, lat, lng }) => ({ user_id, lat, lng }));
+                ({ error } = await sb.from('visited_locations').insert(stripped));
             }
+            if (error) throw error;
+        } catch (e) {
+            // Still offline / unauthorized: keep the queue, record why.
+            this.recordBgDiagnostic({
+                lastError: `${new Date().toISOString()} ${(e && e.message) || e || 'upload failed'}`,
+            });
+            renderBgDiagnostics();
             return;
         }
+        // Remove exactly what was uploaded; points queued during the
+        // insert stay for the next flush.
+        const uploaded = new Set(mine);
+        this.writeLocationQueue(this.readLocationQueue().filter(p => !uploaded.has(p) &&
+            !mine.some(m => m.user_id === p.user_id && m.lat === p.lat &&
+                m.lng === p.lng && m.created_at === p.created_at)));
+        this.recordBgDiagnostic({ lastUploadAt: new Date().toISOString(), lastError: null });
+        renderBgDiagnostics();
+    }
+
+    // ---- background diagnostics (Profile Settings, native app) --------
+    recordBgDiagnostic(patch) {
         try {
-            const { error } = await sb.from('visited_locations').insert(mine);
-            if (error) return;
-            localStorage.setItem('mapper-location-queue', JSON.stringify(rest));
-        } catch (e) { /* still offline: keep queue */ }
+            const raw = JSON.parse(localStorage.getItem('mapper-bg-diagnostics') || '{}');
+            const next = { ...(raw && typeof raw === 'object' ? raw : {}),
+                ...patch, userId: this.userId };
+            localStorage.setItem('mapper-bg-diagnostics', JSON.stringify(next));
+        } catch (e) { /* storage unavailable */ }
+    }
+
+    getBgDiagnostics() {
+        let stored = {};
+        try { stored = JSON.parse(localStorage.getItem('mapper-bg-diagnostics') || '{}') || {}; }
+        catch (e) { /* storage unavailable */ }
+        if (stored.userId && this.userId && stored.userId !== this.userId) stored = {};
+        return {
+            watcherOn: !!this.bgWatcherId,
+            lastBgPointAt: stored.lastBgPointAt || null,
+            lastUploadAt: stored.lastUploadAt || null,
+            lastError: stored.lastError || null,
+            queued: this.userId
+                ? this.readLocationQueue().filter(p => p.user_id === this.userId).length
+                : 0,
+        };
     }
 
     // Background tracking (native iOS app only; web/PWA never see the
@@ -2040,35 +2149,58 @@ class MapTracker {
 
     async startBackgroundTracking() {
         const plugin = this.backgroundPlugin();
-        if (!plugin || !this.userId || this.bgWatcherId) return;
-        if (!this.backgroundTrackingEnabled()) return;
+        if (!plugin || !this.userId) return;
+        // Always try to upload what is queued, even if the watcher is
+        // already running (e.g. returning to the foreground).
+        this.mergeQueuedIntoVisited();
         this.flushLocationQueue();
-        try {
-            this.bgWatcherId = await plugin.addWatcher(
-                {
-                    backgroundMessage: 'Mapper is uncovering the map. Pause in Profile settings.',
-                    backgroundTitle: 'Mapper',
-                    requestPermissions: true,
-                    stale: false,
-                    distanceFilter: 75
-                },
-                (location, error) => {
-                    if (error) {
-                        if (error.code === 'NOT_AUTHORIZED') {
-                            const el = document.getElementById('coords');
-                            if (el && !this.currentMarker) {
-                                el.textContent = 'Location blocked — allow location to uncover the map';
+        if (this.bgWatcherId || this._bgStarting) return;
+        if (!this.backgroundTrackingEnabled()) { renderBgDiagnostics(); return; }
+        this._bgStarting = (async () => {
+            try {
+                this.bgWatcherId = await plugin.addWatcher(
+                    {
+                        backgroundMessage: 'Mapper is uncovering the map. Pause in Profile settings.',
+                        backgroundTitle: 'Mapper',
+                        requestPermissions: true,
+                        stale: false,
+                        distanceFilter: 75
+                    },
+                    (location, error) => {
+                        if (error) {
+                            this.recordBgDiagnostic({
+                                lastError: `${new Date().toISOString()} ${error.code || ''} ${error.message || error}`.trim(),
+                            });
+                            if (error.code === 'NOT_AUTHORIZED') {
+                                const el = document.getElementById('coords');
+                                if (el && !this.currentMarker) {
+                                    el.textContent = 'Location blocked — allow location to uncover the map';
+                                }
                             }
+                            renderBgDiagnostics();
+                            return;
                         }
-                        return;
+                        if (!location || !this.userId) return;
+                        const ts = location.time
+                            ? new Date(location.time).toISOString()
+                            : new Date().toISOString();
+                        this.recordBgDiagnostic({ lastBgPointAt: ts });
+                        this.addVisitedLocation(location.latitude, location.longitude, ts);
+                        renderBgDiagnostics();
                     }
-                    if (!location || !this.userId) return;
-                    this.addVisitedLocation(location.latitude, location.longitude);
-                }
-            );
-        } catch (e) {
-            this.bgWatcherId = null;
-        }
+                );
+                this.recordBgDiagnostic({ watcherStartedAt: new Date().toISOString() });
+            } catch (e) {
+                this.bgWatcherId = null;
+                this.recordBgDiagnostic({
+                    lastError: `${new Date().toISOString()} ${(e && e.message) || e || 'watcher failed'}`,
+                });
+            } finally {
+                this._bgStarting = null;
+                renderBgDiagnostics();
+            }
+        })();
+        return this._bgStarting;
     }
 
     async stopBackgroundTracking() {
@@ -2077,9 +2209,24 @@ class MapTracker {
             try { await plugin.removeWatcher({ id: this.bgWatcherId }); } catch (e) { /* already gone */ }
         }
         this.bgWatcherId = null;
+        renderBgDiagnostics();
     }
-    
-    addVisitedLocation(lat, lon) {
+
+    // Returning to the foreground: show queued circles, upload them,
+    // and restart the watcher if it died while backgrounded.
+    onForegroundResume() {
+        if (!this.userId) return;
+        this.mergeQueuedIntoVisited();
+        if (this._maskDirty) { this._maskDirty = false; this.updateMask(); }
+        this.flushLocationQueue();
+        if (this.backgroundPlugin() && this.backgroundTrackingEnabled() &&
+            !this.bgWatcherId) {
+            this.startBackgroundTracking();
+        }
+        renderBgDiagnostics();
+    }
+
+    addVisitedLocation(lat, lon, ts = null) {
         if (!this.userId) return;
         // Privacy bubbles: foreground, background and Shift+drag debug
         // all funnel through here, so nothing inside is ever recorded.
@@ -2089,9 +2236,13 @@ class MapTracker {
 
         if (isNew) {
             this._lastTrackedLocation = { lat, lng: lon };
-            this.visitedLocations.push({ latlng: L.latLng(lat, lon), ts: new Date().toISOString() });
-            this.updateMask();
-            this.saveLocationToDB(lat, lon);
+            const pointTs = ts || new Date().toISOString();
+            this.visitedLocations.push({ latlng: L.latLng(lat, lon), ts: pointTs });
+            // No canvas redraw while backgrounded: it burns the short
+            // background runtime the upload needs. Redraw on resume.
+            if (document.hidden) this._maskDirty = true;
+            else this.updateMask();
+            this.saveLocationToDB(lat, lon, pointTs);
         }
     }
 
@@ -2454,6 +2605,36 @@ async function renderSharingSettings() {
     }
     if (empty) empty.style.display = friendships.length ? 'none' : '';
 }
+
+// background-tracking diagnostics (native app only)
+function renderBgDiagnostics() {
+    const box = document.getElementById('bg-diagnostics');
+    if (!box) return;
+    const cap = window.Capacitor;
+    const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform() &&
+        cap.Plugins && cap.Plugins.BackgroundGeolocation);
+    box.classList.toggle('hidden', !native || !currentProfile);
+    if (!native || !tracker) return;
+    const d = tracker.getBgDiagnostics();
+    const fmt = (iso) => iso ? formatDotDate(iso) : '—';
+    document.getElementById('bg-diag-watcher').textContent = d.watcherOn ? 'On' : 'Off';
+    document.getElementById('bg-diag-last-point').textContent = fmt(d.lastBgPointAt);
+    document.getElementById('bg-diag-queue').textContent = String(d.queued);
+    document.getElementById('bg-diag-last-upload').textContent = fmt(d.lastUploadAt);
+    const errEl = document.getElementById('bg-diag-last-error');
+    if (d.lastError) {
+        const [when, ...rest] = d.lastError.split(' ');
+        errEl.textContent = `${formatDotDate(when)} ${rest.join(' ')}`.trim();
+    } else {
+        errEl.textContent = '—';
+    }
+}
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && tracker) tracker.onForegroundResume();
+});
+window.addEventListener('pageshow', () => {
+    if (tracker) tracker.onForegroundResume();
+});
 
 // dot card (friend circle tap: name, date, like + reactions)
 let _openDot = null;
