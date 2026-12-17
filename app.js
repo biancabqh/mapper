@@ -2690,6 +2690,7 @@ window.addEventListener('pageshow', () => {
 
 // dot card (friend circle tap: name, date, like + reactions)
 let _openDot = null;
+let _dotReactionRows = []; // schema-v2 dot_reactions visible to me
 function openDotCard(dot) {
     if (!dot || !tracker) return;
     _openDot = dot;
@@ -2707,12 +2708,31 @@ function closeDotCard() {
 function renderDotReactions() {
     if (!_openDot || !tracker) return;
     const state = tracker.getDotReaction(_openDot);
+    const me = localUserId();
     document.querySelectorAll('.dot-reaction').forEach(btn => {
         const reaction = btn.dataset.reaction;
         const active = reaction === 'like' ? state.like : state.reaction === reaction;
         btn.classList.toggle('active', !!active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        btn.querySelector('.dot-reaction-count').textContent = active ? '1' : '';
+        // RLS only exposes my own reactions on a friend's dot (and
+        // friends' reactions on mine), so this count is mine plus any
+        // already-synced rows for this exact dot.
+        let count = 0;
+        let mineCounted = false;
+        for (const row of _dotReactionRows) {
+            if (row.friend_id !== _openDot.friendId || row.reaction !== reaction) continue;
+            if (Math.abs(row.lat - _openDot.lat) > 1e-9
+                || Math.abs(row.lng - _openDot.lng) > 1e-9) continue;
+            const rowTs = row.dot_ts ? Date.parse(row.dot_ts) : null;
+            const dotTs = _openDot.ts ? Date.parse(_openDot.ts) : null;
+            if (rowTs !== dotTs) continue;
+            count++;
+            if (row.user_id === me) mineCounted = true;
+        }
+        if (active && !mineCounted) count++;
+        if (!active && mineCounted) count--;
+        btn.querySelector('.dot-reaction-count').textContent =
+            count > 0 ? String(count) : '';
     });
 }
 document.querySelectorAll('.dot-reaction').forEach(btn => {
@@ -4005,10 +4025,10 @@ document.getElementById('friend-username').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') document.getElementById('send-friend-request').click();
 });
 
-// ---- notes, feed, messages (local-only) ------------------------------
-// Stored per user in localStorage on this device only. Nothing here
-// syncs or reaches friends until the schema-v2 SQL round wires the
-// same shapes to Supabase (notes / feed_posts / messages tables).
+// ---- notes, feed, messages -------------------------------------------
+// Cached per user in localStorage and synced to the schema-v2 tables
+// (notes / feed_posts / messages / dot_reactions) by the sync layer
+// below; the cache is the offline fallback.
 function localUserId() {
     return (currentProfile && currentProfile.id) || (tracker && tracker.userId) || null;
 }
@@ -4055,6 +4075,934 @@ function nearestNote(lat, lng, maxMeters) {
     }
     return best;
 }
+
+
+// ---- schema-v2 sync: notes / feed / messages / dot reactions --------
+// Supabase is the source of truth once signed in; localStorage stays as
+// the on-device cache and offline fallback. Local changes apply to the
+// cache first, then queue in mapper-sync-queue:<uid> and push; the
+// queue retries on sign-in load and on 'online'. Legacy local-only
+// data uploads once per user: mapper-schema2-migrated:<uid> tracks the
+// ids already pushed, and every push is an upsert or ignore-duplicates
+// insert keyed by the local UUID, so a partial failure resumes without
+// duplicating. Media blobs go to the private note-media / feed-media
+// buckets at <user_id>/<id>-<ts>.<ext> and display via signed URLs
+// (the signed URL is cached in media.dataUrl; it is refreshed on every
+// remote load, and a still-valid local data URL is kept when present).
+let _syncInitFor = null;
+let _syncInFlight = null;
+let _syncFlushInFlight = null;
+let _syncLastFetchAt = 0;
+
+function isUuid(v) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v || '');
+}
+function syncMe() { return (currentProfile && currentProfile.id) || null; }
+function setSyncStatus(text) {
+    document.querySelectorAll('.sync-status').forEach(el => {
+        el.textContent = text || '';
+        el.classList.toggle('hidden', !text);
+    });
+}
+function loadSyncQueue() {
+    const q = loadLocal('sync-queue', []);
+    return Array.isArray(q) ? q : [];
+}
+function saveSyncQueue(q) { saveLocal('sync-queue', q); updateSyncStatus(); }
+function loadMigrated() {
+    const raw = loadLocal('schema2-migrated', null);
+    const m = (raw && typeof raw === 'object') ? raw : {};
+    return {
+        notes: Array.isArray(m.notes) ? m.notes : [],
+        feed: Array.isArray(m.feed) ? m.feed : [],
+        messages: Array.isArray(m.messages) ? m.messages : [],
+        interactions: !!m.interactions,
+        reactions: !!m.reactions,
+        done: !!m.done,
+    };
+}
+function saveMigrated(m) { saveLocal('schema2-migrated', m); }
+function markMigrated(kind, id) {
+    const m = loadMigrated();
+    if (Array.isArray(m[kind]) && id && !m[kind].includes(id)) {
+        m[kind].push(id);
+        saveMigrated(m);
+    }
+}
+function loadLastRemote() {
+    const raw = loadLocal('schema2-remote', null);
+    const m = (raw && typeof raw === 'object') ? raw : {};
+    return {
+        notes: Array.isArray(m.notes) ? m.notes : [],
+        feed: Array.isArray(m.feed) ? m.feed : [],
+        messages: Array.isArray(m.messages) ? m.messages : [],
+    };
+}
+function updateSyncStatus() {
+    if (!syncMe()) { setSyncStatus(''); return; }
+    const pending = loadSyncQueue().length;
+    setSyncStatus(pending || !loadMigrated().done ? 'Sync pending' : '');
+}
+function syncError(error) {
+    const e = new Error((error && error.message) || 'Sync failed');
+    e.code = error && error.code;
+    e.status = error && error.status;
+    return e;
+}
+function checkSync(res) {
+    if (res && res.error) throw syncError(res.error);
+    return res ? res.data : null;
+}
+// Errors that will never succeed on retry (RLS, FK to a deleted row,
+// check constraint, malformed uuid): drop the op instead of blocking
+// the queue forever. Everything else (network, 5xx) stays queued.
+function isPermanentSyncError(e) {
+    return ['42501', '23503', '23514', '23502', '22P02'].includes(e && e.code);
+}
+
+function enqueueSync(op) {
+    if (!syncMe()) return;
+    let q = loadSyncQueue();
+    const key = op.type === 'note-upsert' ? `note:${op.note.id}`
+        : op.type === 'feed-upsert' ? `feed:${op.post.id}`
+        : op.type === 'feed-like' ? `like:${op.postId}`
+        : op.type === 'mark-read' ? `read:${op.friendId}` : null;
+    if (key) q = q.filter(o => o._key !== key);
+    if (op.type === 'note-delete') {
+        q = q.filter(o => !(o.type === 'note-upsert' && o.note.id === op.noteId));
+    }
+    if (op.type === 'feed-delete') {
+        q = q.filter(o => !(o.type === 'feed-upsert' && o.post.id === op.postId)
+            && !(o.type === 'feed-like' && o.postId === op.postId));
+    }
+    q.push({ ...op, _key: key || undefined, id: localId(),
+        createdAt: new Date().toISOString() });
+    saveSyncQueue(q);
+    flushSyncQueue();
+}
+
+async function flushSyncQueue() {
+    if (!syncMe()) return false;
+    if (_syncFlushInFlight) return _syncFlushInFlight;
+    const me = syncMe();
+    _syncFlushInFlight = (async () => {
+        let ok = true;
+        for (;;) {
+            if (syncMe() !== me) break;
+            const q = loadSyncQueue();
+            if (!q.length) break;
+            const op = q[0];
+            try {
+                await pushSyncOp(op);
+            } catch (e) {
+                if (isPermanentSyncError(e)) {
+                    console.warn('Dropping sync op', op.type, e.message);
+                } else { ok = false; break; }
+            }
+            saveSyncQueue(loadSyncQueue().filter(o => o.id !== op.id));
+        }
+        updateSyncStatus();
+        return ok && loadSyncQueue().length === 0;
+    })();
+    try { return await _syncFlushInFlight; }
+    finally { _syncFlushInFlight = null; }
+}
+
+async function pushSyncOp(op) {
+    switch (op.type) {
+        case 'note-upsert': return pushNote(op.note);
+        case 'note-delete': return pushNoteDelete(op.noteId);
+        case 'feed-upsert': return pushFeedPost(op.post);
+        case 'feed-delete': return pushFeedDelete(op.postId, op.storagePath);
+        case 'feed-like': return pushFeedLike(op.postId, op.liked);
+        case 'feed-comment': return pushFeedComment(op.postId, op.comment);
+        case 'message-send': return pushMessage(op.friendId, op.message);
+        case 'mark-read': return pushMarkRead(op.friendId);
+        case 'dot-reaction': return pushDotReaction(op);
+        default: return null;
+    }
+}
+
+// ---- media blobs ------------------------------------------------------
+function extForMime(mime, kind) {
+    const map = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif',
+        'image/webp': 'webp', 'video/mp4': 'mp4', 'video/quicktime': 'mov',
+        'video/webm': 'webm' };
+    return map[mime] || (kind === 'video' ? 'mp4' : 'jpg');
+}
+async function uploadSyncMedia(bucket, prefix, media) {
+    const me = syncMe();
+    if (!media) return null;
+    if (media.storagePath && media.storagePath.startsWith(me + '/')
+        && (!media.storageBucket || media.storageBucket === bucket)) {
+        return { storagePath: media.storagePath, mime: media.mime || null,
+            size: media.size || null };
+    }
+    if (!media.dataUrl) return null;
+    // data URL for a fresh attach; a signed URL when copying a note's
+    // media into the feed bucket after a remote load.
+    const blob = await (await fetch(media.dataUrl)).blob();
+    const mime = blob.type || (media.kind === 'video' ? 'video/mp4' : 'image/jpeg');
+    const path = `${me}/${prefix}-${Date.now()}.${extForMime(mime, media.kind)}`;
+    const { error } = await sb.storage.from(bucket)
+        .upload(path, blob, { contentType: mime, upsert: false });
+    if (error) throw syncError(error);
+    return { storagePath: path, mime, size: blob.size };
+}
+async function removeSyncMedia(bucket, paths) {
+    const list = [...new Set((paths || []).filter(Boolean))];
+    if (!list.length) return;
+    try { await sb.storage.from(bucket).remove(list); } catch (e) { /* best effort */ }
+}
+async function signedUrlMap(bucket, paths) {
+    const list = [...new Set((paths || []).filter(Boolean))];
+    const map = {};
+    if (!list.length) return map;
+    try {
+        const { data, error } = await sb.storage.from(bucket)
+            .createSignedUrls(list, 3600);
+        if (!error && Array.isArray(data)) {
+            for (const entry of data) {
+                const url = entry && (entry.signedUrl || entry.signedURL);
+                if (entry && entry.path && url) map[entry.path] = url;
+            }
+            if (Object.keys(map).length) return map;
+        }
+    } catch (e) { /* fall through to per-file */ }
+    for (const path of list) {
+        try {
+            const { data, error } = await sb.storage.from(bucket)
+                .createSignedUrl(path, 3600);
+            const url = data && (data.signedUrl || data.signedURL);
+            if (!error && url) map[path] = url;
+        } catch (e) { /* leave unmapped */ }
+    }
+    return map;
+}
+function updateCachedMedia(kind, id, media) {
+    if (kind === 'notes') {
+        const notes = loadNotes();
+        const note = notes.find(n => n.id === id);
+        if (note) { note.media = media; saveLocal('notes', notes); }
+    } else {
+        const posts = loadFeedPosts();
+        const post = posts.find(p => p.id === id);
+        if (post) { post.media = media; saveLocal('feed', posts); }
+    }
+}
+async function replaceJoinRows(table, fk, id, userIds) {
+    checkSync(await sb.from(table).delete().eq(fk, id));
+    for (const uid of [...new Set(userIds || [])].filter(isUuid)) {
+        const { error } = await sb.from(table).insert({ [fk]: id, user_id: uid });
+        // a tagged/visible profile that no longer exists must not block sync
+        if (error && !['23503', '23505'].includes(error.code)) throw syncError(error);
+    }
+}
+
+// ---- pushes -----------------------------------------------------------
+async function pushNote(input) {
+    const me = syncMe();
+    const note = loadNotes().find(n => n.id === input.id) || input;
+    if (note.userId && note.userId !== me) return; // friend note: read-only
+    checkSync(await sb.from('notes').upsert({
+        id: note.id, user_id: me, text: note.text || '',
+        place_name: note.placeName || '', lat: note.lat, lng: note.lng,
+        visibility: ['private', 'friends', 'select'].includes(note.visibility)
+            ? note.visibility : 'private',
+        created_at: note.createdAt || undefined,
+        updated_at: note.updatedAt || undefined,
+    }, { onConflict: 'id' }));
+    await replaceJoinRows('note_tags', 'note_id', note.id,
+        (note.tags || []).map(t => t.id));
+    await replaceJoinRows('note_visible_to', 'note_id', note.id,
+        note.visibility === 'select' ? (note.visibleTo || []) : []);
+    const existing = checkSync(await sb.from('note_media')
+        .select('*').eq('note_id', note.id)) || [];
+    let keepPath = null;
+    let mediaHandled = !note.media;
+    if (note.media) {
+        const up = await uploadSyncMedia('note-media', note.id, note.media);
+        if (up) {
+            mediaHandled = true;
+            keepPath = up.storagePath;
+            if (!existing.some(r => r.storage_path === keepPath)) {
+                checkSync(await sb.from('note_media').insert({
+                    note_id: note.id, user_id: me,
+                    kind: note.media.kind === 'video' ? 'video' : 'image',
+                    storage_path: keepPath, mime_type: up.mime,
+                    size_bytes: up.size,
+                }));
+            }
+            if (note.media.storagePath !== keepPath
+                || note.media.storageBucket !== 'note-media') {
+                updateCachedMedia('notes', note.id, { ...note.media,
+                    storagePath: keepPath, storageBucket: 'note-media',
+                    mime: up.mime, size: up.size });
+            }
+        }
+    }
+    if (mediaHandled) {
+        const stale = (Array.isArray(existing) ? existing : [])
+            .filter(r => r.storage_path !== keepPath);
+        if (stale.length) {
+            checkSync(await sb.from('note_media').delete()
+                .eq('note_id', note.id).in('id', stale.map(r => r.id)));
+            await removeSyncMedia('note-media', stale.map(r => r.storage_path));
+        }
+    }
+    markMigrated('notes', note.id);
+}
+
+async function pushNoteDelete(noteId) {
+    const me = syncMe();
+    // feed_posts.note_id is ON DELETE SET NULL, so remove any linked
+    // post first (the queue normally carries its own feed-delete too).
+    const linked = checkSync(await sb.from('feed_posts')
+        .select('id, storage_path').eq('note_id', noteId).eq('user_id', me)) || [];
+    for (const post of Array.isArray(linked) ? linked : []) {
+        await pushFeedDelete(post.id, post.storage_path);
+    }
+    const media = checkSync(await sb.from('note_media')
+        .select('storage_path').eq('note_id', noteId)) || [];
+    checkSync(await sb.from('notes').delete().eq('id', noteId).eq('user_id', me));
+    await removeSyncMedia('note-media',
+        (Array.isArray(media) ? media : []).map(r => r.storage_path));
+}
+
+async function pushFeedPost(input) {
+    const me = syncMe();
+    const post = loadFeedPosts().find(p => p.id === input.id) || input;
+    if (post.author && post.author.id && post.author.id !== me) return;
+    let noteId = post.noteId || null;
+    if (noteId) {
+        const note = loadNotes().find(n => n.id === noteId);
+        if (note && (!note.userId || note.userId === me)) await pushNote(note);
+        else if (!note) noteId = null;
+    }
+    const existing = checkSync(await sb.from('feed_posts')
+        .select('storage_path').eq('id', post.id)) || [];
+    const oldPath = Array.isArray(existing) && existing[0]
+        ? existing[0].storage_path : null;
+    let storagePath = null;
+    let mediaKind = null;
+    if (post.media) {
+        const up = await uploadSyncMedia('feed-media', post.id, post.media);
+        if (up) {
+            storagePath = up.storagePath;
+            mediaKind = post.media.kind === 'video' ? 'video' : 'image';
+            if (post.media.storagePath !== storagePath
+                || post.media.storageBucket !== 'feed-media') {
+                updateCachedMedia('feed', post.id, { ...post.media,
+                    storagePath, storageBucket: 'feed-media',
+                    mime: up.mime, size: up.size });
+            }
+        }
+    }
+    checkSync(await sb.from('feed_posts').upsert({
+        id: post.id, user_id: me, note_id: noteId,
+        caption: post.caption || '', place_name: post.placeName || '',
+        lat: Number.isFinite(post.lat) ? post.lat : null,
+        lng: Number.isFinite(post.lng) ? post.lng : null,
+        media_kind: mediaKind, storage_path: storagePath,
+        created_at: post.createdAt || undefined,
+        updated_at: post.updatedAt || undefined,
+    }, { onConflict: 'id' }));
+    await replaceJoinRows('feed_post_tags', 'post_id', post.id,
+        (post.tags || []).map(t => t.id));
+    if ((post.likes || []).includes(me)) await pushFeedLike(post.id, true);
+    for (const comment of post.comments || []) {
+        if (!comment.author || !comment.author.id || comment.author.id === me) {
+            await pushFeedComment(post.id, comment);
+        }
+    }
+    if (oldPath && oldPath !== storagePath) {
+        await removeSyncMedia('feed-media', [oldPath]);
+    }
+    markMigrated('feed', post.id);
+}
+
+async function pushFeedDelete(postId, storagePath) {
+    const me = syncMe();
+    let path = storagePath || null;
+    if (!path) {
+        const rows = checkSync(await sb.from('feed_posts')
+            .select('storage_path').eq('id', postId)) || [];
+        path = Array.isArray(rows) && rows[0] ? rows[0].storage_path : null;
+    }
+    checkSync(await sb.from('feed_posts').delete()
+        .eq('id', postId).eq('user_id', me));
+    if (path) await removeSyncMedia('feed-media', [path]);
+}
+
+async function pushFeedLike(postId, liked) {
+    const me = syncMe();
+    if (liked) {
+        const { error } = await sb.from('feed_likes')
+            .upsert({ post_id: postId, user_id: me },
+                { onConflict: 'post_id,user_id', ignoreDuplicates: true });
+        if (error) throw syncError(error);
+    } else {
+        checkSync(await sb.from('feed_likes').delete()
+            .eq('post_id', postId).eq('user_id', me));
+    }
+}
+
+async function pushFeedComment(postId, comment) {
+    const me = syncMe();
+    if (!comment || !isUuid(comment.id)) return;
+    const { error } = await sb.from('feed_comments').upsert({
+        id: comment.id, post_id: postId, user_id: me,
+        text: String(comment.text || '').slice(0, 2000),
+        created_at: comment.createdAt || undefined,
+    }, { onConflict: 'id', ignoreDuplicates: true });
+    if (error) throw syncError(error);
+}
+
+async function pushMessage(friendId, message) {
+    const me = syncMe();
+    if (!message || (message.from && message.from !== 'me')) return;
+    const kind = message.kind === 'reaction' ? 'reaction' : 'text';
+    const { error } = await sb.from('messages').upsert({
+        id: message.id, sender_id: me, recipient_id: friendId, kind,
+        body: kind === 'text' ? String(message.text || '').slice(0, 4000) : '',
+        reaction: kind === 'reaction' ? message.reaction : null,
+        lat: Number.isFinite(message.lat) ? message.lat : null,
+        lng: Number.isFinite(message.lng) ? message.lng : null,
+        dot_ts: message.ts || null,
+        created_at: message.createdAt || undefined,
+    }, { onConflict: 'id', ignoreDuplicates: true });
+    if (error) throw syncError(error);
+    markMigrated('messages', message.id);
+}
+
+async function pushMarkRead(friendId) {
+    const me = syncMe();
+    checkSync(await sb.from('messages')
+        .update({ read_at: new Date().toISOString() })
+        .eq('recipient_id', me).eq('sender_id', friendId).is('read_at', null));
+}
+
+async function pushDotReaction(op) {
+    const me = syncMe();
+    if (op.active) {
+        const { error } = await sb.from('dot_reactions').insert({
+            user_id: me, friend_id: op.friendId, lat: op.lat, lng: op.lng,
+            dot_ts: op.ts || null, reaction: op.reaction,
+        });
+        // unique index: already reacted to this dot with this reaction
+        if (error && error.code !== '23505') throw syncError(error);
+        if (op.message) await pushMessage(op.friendId, op.message);
+    } else {
+        let query = sb.from('dot_reactions').delete()
+            .eq('user_id', me).eq('friend_id', op.friendId)
+            .eq('lat', op.lat).eq('lng', op.lng).eq('reaction', op.reaction);
+        query = op.ts ? query.eq('dot_ts', op.ts) : query.is('dot_ts', null);
+        checkSync(await query);
+        if (op.message && isUuid(op.message.id)) {
+            checkSync(await sb.from('messages').delete()
+                .eq('id', op.message.id).eq('sender_id', me));
+        } else {
+            let msgQuery = sb.from('messages').delete()
+                .eq('sender_id', me).eq('recipient_id', op.friendId)
+                .eq('kind', 'reaction').eq('reaction', op.reaction)
+                .eq('lat', op.lat).eq('lng', op.lng);
+            msgQuery = op.ts ? msgQuery.eq('dot_ts', op.ts)
+                : msgQuery.is('dot_ts', null);
+            checkSync(await msgQuery);
+        }
+    }
+}
+
+// ---- legacy migration ---------------------------------------------------
+// Local ids are UUIDs (crypto.randomUUID); anything else gets a fresh
+// UUID everywhere it is referenced before uploading.
+function ensureUuidIds() {
+    const remap = new Map();
+    const fix = (id) => {
+        if (!id || isUuid(id)) return id;
+        if (!remap.has(id)) remap.set(id, localId());
+        return remap.get(id);
+    };
+    const notes = loadNotes();
+    for (const note of notes) note.id = fix(note.id);
+    saveLocal('notes', notes);
+    const posts = loadFeedPosts();
+    for (const post of posts) {
+        post.id = fix(post.id);
+        if (post.noteId) post.noteId = fix(post.noteId);
+        for (const comment of post.comments || []) comment.id = fix(comment.id);
+    }
+    saveLocal('feed', posts);
+    const all = loadMessages();
+    for (const thread of Object.values(all)) {
+        for (const message of thread || []) message.id = fix(message.id);
+    }
+    saveLocal('messages', all);
+    if (remap.size) {
+        let queueJson = JSON.stringify(loadSyncQueue());
+        for (const [oldId, newId] of remap) {
+            queueJson = queueJson.split(JSON.stringify(oldId))
+                .join(JSON.stringify(newId));
+        }
+        saveSyncQueue(JSON.parse(queueJson));
+    }
+}
+
+async function migrateLocalSync() {
+    const me = syncMe();
+    if (!me) return false;
+    let mig = loadMigrated();
+    if (mig.done) return true;
+    ensureUuidIds();
+    let ok = true;
+    const attempt = async (fn, mark) => {
+        try { await fn(); }
+        catch (e) {
+            if (isPermanentSyncError(e)) {
+                console.warn('Migration skipping item', e.message);
+                if (mark) mark();
+            } else ok = false;
+        }
+    };
+    for (const note of loadNotes()) {
+        if ((note.userId && note.userId !== me) || mig.notes.includes(note.id)) continue;
+        await attempt(() => pushNote(note), () => markMigrated('notes', note.id));
+    }
+    mig = loadMigrated();
+    for (const post of loadFeedPosts()) {
+        if ((post.author && post.author.id && post.author.id !== me)
+            || mig.feed.includes(post.id)) continue;
+        const linked = post.noteId
+            ? loadNotes().find(n => n.id === post.noteId) : null;
+        if (linked && (!linked.media || linked.visibility === 'private')) {
+            // feed posts are friends-visible; a private (or media-less)
+            // note no longer keeps a local-only feed card
+            saveLocal('feed', loadFeedPosts().filter(p => p.id !== post.id));
+            markMigrated('feed', post.id);
+            continue;
+        }
+        await attempt(() => pushFeedPost(post), () => markMigrated('feed', post.id));
+    }
+    mig = loadMigrated();
+    if (!mig.interactions) {
+        // my likes/comments on friends' posts that only exist locally
+        for (const post of loadFeedPosts()) {
+            if (post.author && post.author.id && post.author.id !== me) {
+                if ((post.likes || []).includes(me)) {
+                    await attempt(() => pushFeedLike(post.id, true));
+                }
+                for (const comment of post.comments || []) {
+                    if (!comment.author || !comment.author.id
+                        || comment.author.id === me) {
+                        await attempt(() => pushFeedComment(post.id, comment));
+                    }
+                }
+            }
+        }
+        if (ok) { mig = loadMigrated(); mig.interactions = true; saveMigrated(mig); }
+    }
+    mig = loadMigrated();
+    for (const [friendId, thread] of Object.entries(loadMessages())) {
+        for (const message of thread || []) {
+            if ((message.from && message.from !== 'me')
+                || mig.messages.includes(message.id)) continue;
+            if (message.kind === 'reaction') {
+                await attempt(() => pushDotReaction({ friendId,
+                    lat: message.lat, lng: message.lng, ts: message.ts || null,
+                    reaction: message.reaction, active: true, message }),
+                    () => markMigrated('messages', message.id));
+            } else {
+                await attempt(() => pushMessage(friendId, message),
+                    () => markMigrated('messages', message.id));
+            }
+        }
+    }
+    mig = loadMigrated();
+    if (!mig.reactions && tracker && tracker.userId === me) {
+        // dot-reaction state that never made it into a thread message
+        for (const [key, state] of Object.entries(tracker.loadDotReactions())) {
+            const [friendId, coords, ts] = key.split('|');
+            const [lat, lng] = (coords || '').split(',').map(Number);
+            if (!isUuid(friendId) || !Number.isFinite(lat)) continue;
+            const active = [];
+            if (state && state.like) active.push('like');
+            if (state && state.reaction) active.push(state.reaction);
+            for (const reaction of active) {
+                const thread = loadMessages()[friendId] || [];
+                let message = thread.find(m => m.from === 'me'
+                    && m.kind === 'reaction' && m.reaction === reaction
+                    && Math.abs(m.lat - lat) < 1e-9
+                    && Math.abs(m.lng - lng) < 1e-9
+                    && (m.ts || null) === (ts || null));
+                if (!message) {
+                    message = { id: localId(), from: 'me', kind: 'reaction',
+                        reaction, placeName: formatCoords(lat, lng),
+                        lat, lng, ts: ts || null,
+                        createdAt: new Date().toISOString() };
+                    const all = loadMessages();
+                    all[friendId] = [...(all[friendId] || []), message];
+                    saveLocal('messages', all);
+                }
+                await attempt(() => pushDotReaction({ friendId, lat, lng,
+                    ts: ts || null, reaction, active: true, message }));
+            }
+        }
+        if (ok) { mig = loadMigrated(); mig.reactions = true; saveMigrated(mig); }
+    }
+    mig = loadMigrated();
+    if (ok) { mig.done = true; saveMigrated(mig); }
+    updateSyncStatus();
+    return ok;
+}
+
+// ---- remote load + merge ------------------------------------------------
+function profileShape(map, id) {
+    const p = map[id];
+    if (p) return { id, username: p.username || 'Friend',
+        color: p.color || null, avatar_url: p.avatar_url || null };
+    if (id === syncMe()) return myAuthor();
+    return { id, username: 'Friend', color: null, avatar_url: null };
+}
+
+async function fetchRemoteSync() {
+    const me = syncMe();
+    if (!me) return false;
+    const [notesRes, postsRes, messagesRes, reactionsRes] = await Promise.all([
+        sb.from('notes').select('*').order('created_at', { ascending: false }).limit(500),
+        sb.from('feed_posts').select('*').order('created_at', { ascending: false }).limit(200),
+        sb.from('messages').select('*').order('created_at', { ascending: false }).limit(1000),
+        sb.from('dot_reactions').select('*').order('created_at', { ascending: false }).limit(1000),
+    ]);
+    const noteRows = checkSync(notesRes) || [];
+    const postRows = checkSync(postsRes) || [];
+    const messageRows = checkSync(messagesRes) || [];
+    const reactionRows = checkSync(reactionsRes) || [];
+    const noteIds = (Array.isArray(noteRows) ? noteRows : []).map(n => n.id);
+    const postIds = (Array.isArray(postRows) ? postRows : []).map(p => p.id);
+    const empty = Promise.resolve({ data: [], error: null });
+    const [noteTagsRes, noteVisibleRes, noteMediaRes,
+        postTagsRes, commentsRes, likesRes] = await Promise.all([
+        noteIds.length ? sb.from('note_tags').select('*').in('note_id', noteIds) : empty,
+        noteIds.length ? sb.from('note_visible_to').select('*').in('note_id', noteIds) : empty,
+        noteIds.length ? sb.from('note_media').select('*').in('note_id', noteIds) : empty,
+        postIds.length ? sb.from('feed_post_tags').select('*').in('post_id', postIds) : empty,
+        postIds.length ? sb.from('feed_comments').select('*').in('post_id', postIds)
+            .order('created_at', { ascending: true }) : empty,
+        postIds.length ? sb.from('feed_likes').select('*').in('post_id', postIds) : empty,
+    ]);
+    const noteTags = checkSync(noteTagsRes) || [];
+    const noteVisible = checkSync(noteVisibleRes) || [];
+    const noteMedia = checkSync(noteMediaRes) || [];
+    const postTags = checkSync(postTagsRes) || [];
+    const commentRows = checkSync(commentsRes) || [];
+    const likeRows = checkSync(likesRes) || [];
+
+    const profileIds = new Set([me]);
+    const collect = (rows, fields) => {
+        for (const row of Array.isArray(rows) ? rows : []) {
+            for (const f of fields) if (row[f]) profileIds.add(row[f]);
+        }
+    };
+    collect(noteRows, ['user_id']); collect(noteTags, ['user_id']);
+    collect(noteVisible, ['user_id']); collect(postRows, ['user_id']);
+    collect(postTags, ['user_id']); collect(commentRows, ['user_id']);
+    collect(messageRows, ['sender_id', 'recipient_id']);
+    collect(reactionRows, ['user_id', 'friend_id']);
+    const profiles = {};
+    const profileRows = checkSync(await sb.from('profiles')
+        .select('id, username, color, avatar_url')
+        .in('id', [...profileIds])) || [];
+    for (const p of Array.isArray(profileRows) ? profileRows : []) {
+        if (p && p.id) profiles[p.id] = p;
+    }
+    for (const friend of await getFriends()) {
+        if (!profiles[friend.id]) profiles[friend.id] = friend;
+    }
+
+    const noteSigned = await signedUrlMap('note-media',
+        (Array.isArray(noteMedia) ? noteMedia : []).map(r => r.storage_path));
+    const feedSigned = await signedUrlMap('feed-media',
+        (Array.isArray(postRows) ? postRows : []).map(r => r.storage_path));
+
+    const localNotes = loadNotes();
+    const localPosts = loadFeedPosts();
+    const localMessages = loadMessages();
+    const queue = loadSyncQueue();
+    const pendingNoteUpserts = new Set(queue.filter(o => o.type === 'note-upsert')
+        .map(o => o.note.id));
+    const pendingNoteDeletes = new Set(queue.filter(o => o.type === 'note-delete')
+        .map(o => o.noteId));
+    const pendingFeedUpserts = new Set(queue.filter(o => o.type === 'feed-upsert')
+        .map(o => o.post.id));
+    const pendingFeedDeletes = new Set(queue.filter(o => o.type === 'feed-delete')
+        .map(o => o.postId));
+    const pendingLikes = new Set(queue.filter(o => o.type === 'feed-like')
+        .map(o => o.postId));
+    const pendingComments = new Set(queue.filter(o => o.type === 'feed-comment')
+        .map(o => o.comment.id));
+    const pendingMessages = new Set();
+    const suppressedMessages = new Set();
+    for (const op of queue) {
+        if (op.type === 'message-send' && op.message) pendingMessages.add(op.message.id);
+        if (op.type === 'dot-reaction' && op.message) {
+            (op.active ? pendingMessages : suppressedMessages).add(op.message.id);
+        }
+    }
+    const mig = loadMigrated();
+    const lastRemote = loadLastRemote();
+
+    // notes
+    const mediaByNote = {};
+    for (const row of Array.isArray(noteMedia) ? noteMedia : []) {
+        if (!mediaByNote[row.note_id]) mediaByNote[row.note_id] = row;
+    }
+    const tagsByNote = {};
+    for (const row of Array.isArray(noteTags) ? noteTags : []) {
+        (tagsByNote[row.note_id] = tagsByNote[row.note_id] || []).push(row.user_id);
+    }
+    const visibleByNote = {};
+    for (const row of Array.isArray(noteVisible) ? noteVisible : []) {
+        (visibleByNote[row.note_id] = visibleByNote[row.note_id] || []).push(row.user_id);
+    }
+    const remoteNotes = [];
+    for (const row of Array.isArray(noteRows) ? noteRows : []) {
+        if (pendingNoteDeletes.has(row.id)) continue;
+        if (pendingNoteUpserts.has(row.id)) {
+            const local = localNotes.find(n => n.id === row.id);
+            if (local) { remoteNotes.push(local); continue; }
+        }
+        const mediaRow = mediaByNote[row.id];
+        let media = null;
+        if (mediaRow) {
+            const local = localNotes.find(n => n.id === row.id);
+            const localData = local && local.media
+                && local.media.storagePath === mediaRow.storage_path
+                && local.media.dataUrl
+                && local.media.dataUrl.startsWith('data:')
+                ? local.media.dataUrl : null;
+            media = { kind: mediaRow.kind,
+                dataUrl: localData || noteSigned[mediaRow.storage_path] || '',
+                name: mediaRow.storage_path.split('/').pop(),
+                storagePath: mediaRow.storage_path,
+                storageBucket: 'note-media',
+                mime: mediaRow.mime_type || null,
+                size: mediaRow.size_bytes || null };
+        }
+        remoteNotes.push({
+            id: row.id, userId: row.user_id,
+            owner: profileShape(profiles, row.user_id),
+            text: row.text || '', placeName: row.place_name || '',
+            lat: row.lat, lng: row.lng, media,
+            tags: (tagsByNote[row.id] || []).map(uid => ({
+                id: uid, username: profileShape(profiles, uid).username })),
+            visibility: row.visibility,
+            visibleTo: visibleByNote[row.id] || [],
+            createdAt: row.created_at, updatedAt: row.updated_at,
+        });
+    }
+    const remoteNoteIds = new Set(remoteNotes.map(n => n.id));
+    const mergedNotes = [...remoteNotes];
+    for (const note of localNotes) {
+        if (remoteNoteIds.has(note.id) || pendingNoteDeletes.has(note.id)) continue;
+        const own = !note.userId || note.userId === me;
+        // keep unsynced / not-yet-migrated / never-seen-remotely own
+        // notes; an own note that was remote last fetch and is gone now
+        // was deleted on another device, and friend notes only ever
+        // come from the server
+        if (own && (pendingNoteUpserts.has(note.id)
+            || !mig.notes.includes(note.id)
+            || !lastRemote.notes.includes(note.id))) {
+            mergedNotes.push(note);
+        }
+    }
+    saveLocal('notes', mergedNotes);
+
+    // feed
+    const tagsByPost = {};
+    for (const row of Array.isArray(postTags) ? postTags : []) {
+        (tagsByPost[row.post_id] = tagsByPost[row.post_id] || []).push(row.user_id);
+    }
+    const commentsByPost = {};
+    for (const row of Array.isArray(commentRows) ? commentRows : []) {
+        (commentsByPost[row.post_id] = commentsByPost[row.post_id] || []).push({
+            id: row.id, author: profileShape(profiles, row.user_id),
+            text: row.text, createdAt: row.created_at,
+        });
+    }
+    const likesByPost = {};
+    for (const row of Array.isArray(likeRows) ? likeRows : []) {
+        (likesByPost[row.post_id] = likesByPost[row.post_id] || []).push(row.user_id);
+    }
+    const remotePosts = [];
+    for (const row of Array.isArray(postRows) ? postRows : []) {
+        if (pendingFeedDeletes.has(row.id)) continue;
+        const local = localPosts.find(p => p.id === row.id);
+        if (pendingFeedUpserts.has(row.id) && local) {
+            remotePosts.push(local);
+            continue;
+        }
+        let media = null;
+        if (row.storage_path) {
+            const localData = local && local.media
+                && local.media.storagePath === row.storage_path
+                && local.media.dataUrl
+                && local.media.dataUrl.startsWith('data:')
+                ? local.media.dataUrl : null;
+            media = { kind: row.media_kind || 'image',
+                dataUrl: localData || feedSigned[row.storage_path] || '',
+                name: row.storage_path.split('/').pop(),
+                storagePath: row.storage_path, storageBucket: 'feed-media' };
+        }
+        const comments = commentsByPost[row.id] || [];
+        if (local) {
+            for (const comment of local.comments || []) {
+                if (pendingComments.has(comment.id)
+                    && !comments.some(c => c.id === comment.id)) {
+                    comments.push(comment);
+                }
+            }
+        }
+        remotePosts.push({
+            id: row.id, noteId: row.note_id || null,
+            author: profileShape(profiles, row.user_id),
+            caption: row.caption || '', placeName: row.place_name || '',
+            lat: row.lat, lng: row.lng, media,
+            tags: (tagsByPost[row.id] || []).map(uid => ({
+                id: uid, username: profileShape(profiles, uid).username })),
+            createdAt: row.created_at, updatedAt: row.updated_at,
+            likes: pendingLikes.has(row.id) && local
+                ? (local.likes || []) : (likesByPost[row.id] || []),
+            comments,
+        });
+    }
+    const remotePostIds = new Set(remotePosts.map(p => p.id));
+    const mergedPosts = [...remotePosts];
+    for (const post of localPosts) {
+        if (remotePostIds.has(post.id) || pendingFeedDeletes.has(post.id)) continue;
+        const own = !post.author || !post.author.id || post.author.id === me;
+        if (own && (pendingFeedUpserts.has(post.id)
+            || !mig.feed.includes(post.id)
+            || !lastRemote.feed.includes(post.id))) {
+            mergedPosts.push(post);
+        }
+    }
+    saveLocal('feed', mergedPosts);
+
+    // messages
+    const mergedMessages = {};
+    const remoteMessageIds = new Set();
+    for (const row of Array.isArray(messageRows) ? messageRows : []) {
+        if (suppressedMessages.has(row.id)) continue;
+        remoteMessageIds.add(row.id);
+        const friendId = row.sender_id === me ? row.recipient_id : row.sender_id;
+        const message = {
+            id: row.id, from: row.sender_id === me ? 'me' : 'them',
+            kind: row.kind, text: row.body || '',
+            reaction: row.reaction || null,
+            placeName: Number.isFinite(row.lat)
+                ? formatCoords(row.lat, row.lng) : '',
+            lat: row.lat, lng: row.lng, ts: row.dot_ts || null,
+            readAt: row.read_at || null, createdAt: row.created_at,
+        };
+        (mergedMessages[friendId] = mergedMessages[friendId] || []).push(message);
+    }
+    for (const [friendId, thread] of Object.entries(localMessages)) {
+        for (const message of thread || []) {
+            if (remoteMessageIds.has(message.id)
+                || suppressedMessages.has(message.id)) continue;
+            const own = !message.from || message.from === 'me';
+            if (own && (pendingMessages.has(message.id)
+                || !mig.messages.includes(message.id)
+                || !lastRemote.messages.includes(message.id))) {
+                (mergedMessages[friendId] = mergedMessages[friendId] || [])
+                    .push(message);
+            }
+        }
+    }
+    for (const thread of Object.values(mergedMessages)) {
+        thread.sort((a, b) => (Date.parse(a.createdAt) || 0)
+            - (Date.parse(b.createdAt) || 0));
+    }
+    saveLocal('messages', mergedMessages);
+
+    // dot reactions: my rows rebuild the local toggle state; all rows
+    // (mine + reactions on my dots) feed the dot-card counts
+    _dotReactionRows = Array.isArray(reactionRows) ? reactionRows : [];
+    if (tracker && tracker.userId === me) {
+        const state = {};
+        for (const row of _dotReactionRows) {
+            if (row.user_id !== me) continue;
+            const key = tracker.dotReactionKey({ friendId: row.friend_id,
+                lat: row.lat, lng: row.lng, ts: row.dot_ts || null });
+            const entry = state[key] || { like: false, reaction: null };
+            if (row.reaction === 'like') entry.like = true;
+            else entry.reaction = row.reaction;
+            state[key] = entry;
+        }
+        for (const op of queue) {
+            if (op.type !== 'dot-reaction') continue;
+            const key = tracker.dotReactionKey({ friendId: op.friendId,
+                lat: op.lat, lng: op.lng, ts: op.ts || null });
+            const entry = state[key] || { like: false, reaction: null };
+            if (op.reaction === 'like') entry.like = !!op.active;
+            else entry.reaction = op.active ? op.reaction
+                : (entry.reaction === op.reaction ? null : entry.reaction);
+            if (!entry.like && !entry.reaction) delete state[key];
+            else state[key] = entry;
+        }
+        try {
+            localStorage.setItem(tracker.reactionsStorageKey(),
+                JSON.stringify(state));
+        } catch (e) { /* storage unavailable */ }
+    }
+
+    saveLocal('schema2-remote', {
+        notes: [...remoteNoteIds], feed: [...remotePostIds],
+        messages: [...remoteMessageIds],
+    });
+    _syncLastFetchAt = Date.now();
+    renderNoteMarkers();
+    renderFeed();
+    renderMessagesList();
+    if (_openThreadFriend) renderThread();
+    if (_openDot) renderDotReactions();
+    return true;
+}
+
+async function initSchema2Sync() {
+    const me = syncMe();
+    if (!me) return;
+    if (_syncInFlight && _syncInitFor === me) return _syncInFlight;
+    _syncInitFor = me;
+    _syncInFlight = (async () => {
+        updateSyncStatus();
+        const flushed = await flushSyncQueue();
+        if (syncMe() !== me) return;
+        if (flushed) {
+            await migrateLocalSync();
+            await flushSyncQueue();
+        }
+        if (syncMe() !== me) return;
+        try { await fetchRemoteSync(); }
+        catch (e) { console.warn('Sync load failed, keeping saved copy', e); }
+        updateSyncStatus();
+    })();
+    try { await _syncInFlight; }
+    finally { _syncInFlight = null; }
+}
+
+async function refreshSchema2Sync(force) {
+    if (!syncMe()) return;
+    if (!force && Date.now() - _syncLastFetchAt < 15000) return;
+    await flushSyncQueue();
+    try { await fetchRemoteSync(); }
+    catch (e) { console.warn('Sync refresh failed, keeping saved copy', e); }
+    updateSyncStatus();
+}
+window.addEventListener('online', () => {
+    if (syncMe()) initSchema2Sync();
+});
+
 
 // friends (normalised + cached for pickers / messages)
 let _friendsCache = { userId: null, list: null, promise: null };
@@ -4224,9 +5172,12 @@ function renderNotesList() {
         const name = document.createElement('button');
         name.type = 'button';
         name.className = 'place-item-name';
-        name.textContent = note.text
+        const mine = !note.userId || note.userId === localUserId();
+        const label = note.text
             ? `${note.placeName || formatCoords(note.lat, note.lng)} — ${note.text}`
             : (note.placeName || formatCoords(note.lat, note.lng));
+        name.textContent = mine ? label
+            : `${(note.owner && note.owner.username) || 'Friend'}: ${label}`;
         name.addEventListener('click', () => openNoteView(note.id));
         item.append(icon, name);
         el.appendChild(item);
@@ -4235,6 +5186,7 @@ function renderNotesList() {
 }
 async function openNoteEditor({ note = null, lat, lng, placeName = '' } = {}) {
     if (!currentProfile) { window.openMapperAuth(false); return; }
+    if (note && note.userId && note.userId !== currentProfile.id) return;
     closePlacesPanel();
     closePlaceSearch();
     closeDotCard();
@@ -4282,6 +5234,7 @@ async function saveNote() {
     const now = new Date().toISOString();
     const note = {
         id: _noteDraft.id || localId(),
+        userId: currentProfile.id, owner: myAuthor(),
         text,
         placeName: document.getElementById('note-place').value.trim()
             || formatCoords(_noteDraft.lat, _noteDraft.lng),
@@ -4297,14 +5250,29 @@ async function saveNote() {
     const notes = loadNotes().filter(n => n.id !== note.id);
     notes.push(note);
     if (!saveLocal('notes', notes)) { status.textContent = 'Storage full'; return; }
-    syncNoteToFeed(note);
+    const feedSync = syncNoteToFeed(note);
+    enqueueSync({ type: 'note-upsert', note });
+    if (feedSync.post) enqueueSync({ type: 'feed-upsert', post: feedSync.post });
+    else if (feedSync.deletedPostId) {
+        enqueueSync({ type: 'feed-delete', postId: feedSync.deletedPostId,
+            storagePath: feedSync.deletedStoragePath || null });
+    }
     closeNoteEditor();
     renderNoteMarkers();
     openNoteView(note.id);
 }
 function deleteNote(id) {
+    const note = loadNotes().find(n => n.id === id);
+    if (note && note.userId && note.userId !== localUserId()) return;
+    const linked = loadFeedPosts().find(post => post.noteId === id);
     saveLocal('notes', loadNotes().filter(n => n.id !== id));
     saveLocal('feed', loadFeedPosts().filter(post => post.noteId !== id));
+    if (linked) {
+        enqueueSync({ type: 'feed-delete', postId: linked.id,
+            storagePath: linked.media && linked.media.storageBucket === 'feed-media'
+                ? linked.media.storagePath : null });
+    }
+    enqueueSync({ type: 'note-delete', noteId: id });
     renderNoteMarkers();
     renderFeed();
 }
@@ -4321,9 +5289,14 @@ function openNoteView(id) {
     document.getElementById('note-view-text').textContent = note.text || '';
     document.getElementById('note-view-tags').textContent = (note.tags || []).length
         ? 'With ' + note.tags.map(t => t.username).join(', ') : '';
-    document.getElementById('note-view-visibility').textContent =
-        note.visibility === 'friends' ? 'Friends'
-            : note.visibility === 'select' ? 'Select friends' : 'Private';
+    const mine = !note.userId || note.userId === localUserId();
+    const visibilityLabel = note.visibility === 'friends' ? 'Friends'
+        : note.visibility === 'select' ? 'Select friends' : 'Private';
+    document.getElementById('note-view-visibility').textContent = mine
+        ? visibilityLabel
+        : `${(note.owner && note.owner.username) || 'Friend'} · ${visibilityLabel}`;
+    document.getElementById('note-view-edit').classList.toggle('hidden', !mine);
+    document.getElementById('note-view-delete').classList.toggle('hidden', !mine);
     document.getElementById('note-view').classList.remove('hidden');
 }
 function closeNoteView() {
@@ -4405,22 +5378,40 @@ function myAuthor() {
         avatar_url: currentProfile.avatar_url || null } : null;
 }
 // A note with a photo/video also posts to the feed (linked by noteId;
-// editing or deleting the note updates or removes the post).
+// editing or deleting the note updates or removes the post). Feed
+// posts are friends-visible in schema-v2, so a private note never
+// posts — making a note private removes its linked post.
 function syncNoteToFeed(note) {
     let posts = loadFeedPosts();
     const existing = posts.find(post => post.noteId === note.id);
-    if (!note.media) {
-        if (existing) saveLocal('feed', posts.filter(post => post.noteId !== note.id));
+    if (!note.media || note.visibility === 'private') {
+        if (existing) {
+            saveLocal('feed', posts.filter(post => post.noteId !== note.id));
+            renderFeed();
+            return { deletedPostId: existing.id,
+                deletedStoragePath: existing.media
+                    && existing.media.storageBucket === 'feed-media'
+                    ? existing.media.storagePath : null };
+        }
         renderFeed();
-        return;
+        return {};
     }
+    const keepMedia = existing && existing.media && note.media
+        && existing.media.dataUrl === note.media.dataUrl
+        ? existing.media : note.media;
     const fields = { caption: note.text, placeName: note.placeName,
-        lat: note.lat, lng: note.lng, media: note.media, tags: note.tags };
+        lat: note.lat, lng: note.lng, media: keepMedia, tags: note.tags,
+        updatedAt: note.updatedAt };
+    let post = existing;
     if (existing) Object.assign(existing, fields);
-    else posts.push({ id: localId(), noteId: note.id, author: myAuthor(),
-        createdAt: note.createdAt, likes: [], comments: [], ...fields });
+    else {
+        post = { id: localId(), noteId: note.id, author: myAuthor(),
+            createdAt: note.createdAt, likes: [], comments: [], ...fields };
+        posts.push(post);
+    }
     saveLocal('feed', posts);
     renderFeed();
+    return { post };
 }
 function renderFeed() {
     const list = document.getElementById('feed-list');
@@ -4474,6 +5465,9 @@ function feedCard(post) {
         del.addEventListener('click', async () => {
             if (!await confirmDialog({ title: 'Delete post?', message: '', confirmLabel: 'Delete' })) return;
             saveLocal('feed', loadFeedPosts().filter(p => p.id !== post.id));
+            enqueueSync({ type: 'feed-delete', postId: post.id,
+                storagePath: post.media && post.media.storageBucket === 'feed-media'
+                    ? post.media.storagePath : null });
             renderFeed();
         });
         head.appendChild(del);
@@ -4519,6 +5513,8 @@ function feedCard(post) {
         target.likes = target.likes.includes(me)
             ? target.likes.filter(id => id !== me) : [...target.likes, me];
         saveLocal('feed', posts);
+        enqueueSync({ type: 'feed-like', postId: post.id,
+            liked: target.likes.includes(me) });
         renderFeed();
     });
     const commentBtn = document.createElement('button');
@@ -4569,9 +5565,11 @@ function feedCard(post) {
         const posts = loadFeedPosts();
         const target = posts.find(p => p.id === post.id);
         if (!target) return;
-        target.comments = [...(target.comments || []),
-            { id: localId(), author: myAuthor(), text, createdAt: new Date().toISOString() }];
+        const comment = { id: localId(), author: myAuthor(), text,
+            createdAt: new Date().toISOString() };
+        target.comments = [...(target.comments || []), comment];
         saveLocal('feed', posts);
+        enqueueSync({ type: 'feed-comment', postId: post.id, comment });
         renderFeed();
         const fresh = document.querySelector(
             `.feed-card[data-post-id="${post.id}"] .feed-comments`);
@@ -4649,6 +5647,7 @@ async function savePost() {
     const posts = loadFeedPosts();
     posts.push(post);
     if (!saveLocal('feed', posts)) { status.textContent = 'Storage full'; return; }
+    enqueueSync({ type: 'feed-upsert', post });
     closePostComposer();
     renderFeed();
 }
@@ -4746,6 +5745,17 @@ function renderThread() {
 }
 function openThread(friend) {
     _openThreadFriend = friend;
+    const all = loadMessages();
+    let changed = false;
+    for (const message of all[friend.id] || []) {
+        if (message.from !== 'me' && !message.readAt) {
+            message.readAt = new Date().toISOString();
+            changed = true;
+        }
+    }
+    if (changed) saveLocal('messages', all);
+    enqueueSync({ type: 'mark-read', friendId: friend.id });
+    refreshSchema2Sync(false);
     document.getElementById('thread-name').textContent = friend.username;
     fillAvatar(document.getElementById('thread-avatar'), friend);
     document.getElementById('messages-screen').classList.add('hidden');
@@ -4774,8 +5784,10 @@ document.getElementById('thread-composer').addEventListener('submit', (e) => {
     const text = input.value.trim();
     if (!text || !_openThreadFriend) return;
     input.value = '';
-    appendMessage(_openThreadFriend.id, { id: localId(), from: 'me',
-        kind: 'text', text, createdAt: new Date().toISOString() });
+    const message = { id: localId(), from: 'me', kind: 'text', text,
+        createdAt: new Date().toISOString() };
+    appendMessage(_openThreadFriend.id, message);
+    enqueueSync({ type: 'message-send', friendId: _openThreadFriend.id, message });
 });
 document.getElementById('dot-card-message').addEventListener('click', async () => {
     if (!_openDot) return;
@@ -4788,27 +5800,63 @@ document.getElementById('dot-card-message').addEventListener('click', async () =
     switchTab('messages');
     openThread(friend);
 });
-// Dot reactions land in that friend's thread (local-only for now).
+// Dot reactions land in that friend's thread and sync as a
+// dot_reactions row plus a kind='reaction' message.
 window.addEventListener('mapper:dot-reaction', (e) => {
     const action = e.detail;
     if (!action || !action.friendId || !localUserId()) return;
-    const all = loadMessages();
-    const thread = all[action.friendId] || [];
-    const sameDot = (m) => m.kind === 'reaction' && m.reaction === action.reaction
-        && Math.abs(m.lat - action.lat) < 1e-9 && Math.abs(m.lng - action.lng) < 1e-9
+    const sameDot = (m, reaction = action.reaction) => m.from === 'me'
+        && m.kind === 'reaction' && m.reaction === reaction
+        && Math.abs(m.lat - action.lat) < 1e-9
+        && Math.abs(m.lng - action.lng) < 1e-9
         && (m.ts || null) === (action.ts || null);
     if (action.active) {
-        if (thread.some(sameDot)) return;
-        appendMessage(action.friendId, { id: localId(), from: 'me',
-            kind: 'reaction', reaction: action.reaction,
-            placeName: formatCoords(action.lat, action.lng),
-            lat: action.lat, lng: action.lng, ts: action.ts,
-            createdAt: new Date().toISOString() });
-    } else if (thread.some(sameDot)) {
-        all[action.friendId] = thread.filter(m => !sameDot(m));
-        saveLocal('messages', all);
-        if (_openThreadFriend && _openThreadFriend.id === action.friendId) renderThread();
-        renderMessagesList();
+        if (action.reaction !== 'like') {
+            // one non-like reaction per dot: clear the previous one
+            const all = loadMessages();
+            const thread = all[action.friendId] || [];
+            const others = thread.filter(m => m.from === 'me'
+                && m.kind === 'reaction' && m.reaction !== 'like'
+                && m.reaction !== action.reaction
+                && Math.abs(m.lat - action.lat) < 1e-9
+                && Math.abs(m.lng - action.lng) < 1e-9
+                && (m.ts || null) === (action.ts || null));
+            if (others.length) {
+                all[action.friendId] = thread.filter(m => !others.includes(m));
+                saveLocal('messages', all);
+                for (const old of others) {
+                    enqueueSync({ type: 'dot-reaction',
+                        friendId: action.friendId, lat: action.lat,
+                        lng: action.lng, ts: action.ts || null,
+                        reaction: old.reaction, active: false, message: old });
+                }
+            }
+        }
+        let message = (loadMessages()[action.friendId] || []).find(m => sameDot(m));
+        if (!message) {
+            message = { id: localId(), from: 'me', kind: 'reaction',
+                reaction: action.reaction,
+                placeName: formatCoords(action.lat, action.lng),
+                lat: action.lat, lng: action.lng, ts: action.ts || null,
+                createdAt: new Date().toISOString() };
+            appendMessage(action.friendId, message);
+        }
+        enqueueSync({ type: 'dot-reaction', friendId: action.friendId,
+            lat: action.lat, lng: action.lng, ts: action.ts || null,
+            reaction: action.reaction, active: true, message });
+    } else {
+        const all = loadMessages();
+        const thread = all[action.friendId] || [];
+        const message = thread.find(m => sameDot(m)) || null;
+        if (message) {
+            all[action.friendId] = thread.filter(m => m !== message);
+            saveLocal('messages', all);
+            if (_openThreadFriend && _openThreadFriend.id === action.friendId) renderThread();
+            renderMessagesList();
+        }
+        enqueueSync({ type: 'dot-reaction', friendId: action.friendId,
+            lat: action.lat, lng: action.lng, ts: action.ts || null,
+            reaction: action.reaction, active: false, message });
     }
 });
 
@@ -4824,8 +5872,8 @@ function switchTab(tab) {
     document.getElementById('feed-screen').classList.toggle('hidden', tab !== 'feed');
     document.getElementById('messages-screen').classList.toggle('hidden', tab !== 'messages');
     if (tab !== 'messages') closeThread();
-    if (tab === 'feed') renderFeed();
-    if (tab === 'messages') renderMessagesList();
+    if (tab === 'feed') { renderFeed(); refreshSchema2Sync(false); }
+    if (tab === 'messages') { renderMessagesList(); refreshSchema2Sync(false); }
     if (tab === 'map' && tracker && tracker.map) {
         setTimeout(() => tracker.map.invalidateSize(), 60);
     }
@@ -4847,6 +5895,8 @@ function refreshLocalSurfaces() {
     renderNoteMarkers();
     renderFeed();
     renderMessagesList();
+    if (currentProfile) initSchema2Sync();
+    else setSyncStatus('');
 }
 
 // ---- dot skins, invite unlocks, games (local-only) ------------------

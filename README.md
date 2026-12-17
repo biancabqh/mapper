@@ -134,17 +134,22 @@ Notes:
   that device only (no database table), so they don't sync between
   devices and are never shown to friends or in share photos.
 
-## Notes, feed, messages (local-only) + schema v2
+## Notes, feed, messages (synced) + schema v2
 
 Notes at places (tap your circle, long-press, place search, or
 Places → Notes), the Feed tab, and Messages (including dot reactions
-landing in the friend's thread) currently store everything in
-localStorage on that device only — they do not sync or reach friends
-yet. Photos are downscaled before saving; videos are capped at
-2.5 MB for the same reason.
+landing in the friend's thread) sync through the schema-v2 tables
+below. localStorage stays as the on-device cache and offline
+fallback: changes apply locally first, queue while offline ("Sync
+pending" in Feed/Messages), and push when the connection returns.
+Local-only data from before the wiring uploads once on the first
+signed-in load. Photos are downscaled before saving; videos are
+capped at 2.5 MB. A note with a photo/video also posts to the feed
+unless the note is private — feed posts are friends-visible, so
+making a note private removes its linked post. Friends' notes are
+read-only.
 
-`supabase/schema-v2.sql` is the database side that unlocks syncing
-all of it. To run it:
+`supabase/schema-v2.sql` is the database side. To run it:
 
 1. Open your Supabase project → **SQL Editor** → **New query**.
 2. Paste the whole of `supabase/schema-v2.sql` and press **Run**.
@@ -161,7 +166,9 @@ all of it. To run it:
 4. Check **Table Editor**: you should see the new tables listed
    below, each with RLS enabled.
 
-What each part unlocks once the app is wired to it:
+What each part does (notes/feed/messages/dot reactions are wired;
+sharing settings, saved places, privacy bubbles, invites/skins and
+games are still local-only until their wiring chunks):
 
 - `notes`, `note_tags`, `note_visible_to`, `note_media` +
   `note-media` bucket — notes sync across devices and are visible
@@ -190,9 +197,10 @@ What each part unlocks once the app is wired to it:
   dots) or `cover_area` (score = % covered, one decimal; settings
   holds radius/minutes/centre).
 
-Running the SQL alone does not change what the app does today — the
-local-only features keep working as-is until a follow-up wires them
-to these tables.
+Running the SQL is required for notes/feed/messages sync; without
+it those features keep working from the local cache and stay
+"Sync pending". The remaining local-only features keep working
+as-is until follow-ups wire them to their tables.
 
 ## Dot skins, invite unlocks, games (local-only)
 

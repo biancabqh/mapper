@@ -1970,6 +1970,9 @@ body.share-mode #tab-bar { display: none; }
 .tab-screen-head h2 { font-size: 1.5rem; font-weight: 760; letter-spacing: -0.025em; }
 #feed-new-post { min-height: 44px; padding: 0 1.125rem; background: var(--primary); color: #fff; font-weight: 650; font-size: var(--text-sm); }
 #feed-new-post:hover { background: var(--primary-hover); }
+.sync-status { color: var(--muted); font-size: var(--text-sm); font-weight: 600; margin: 0 0 0.75rem; }
+.sync-status.hidden { display: none; }
+.sheet-actions button.hidden { display: none; }
 .tab-empty { color: var(--muted); font-size: var(--text-sm); font-weight: 550; text-align: center; padding: 2rem 0; }
 
 #feed-list { display: flex; flex-direction: column; gap: 1rem; }
