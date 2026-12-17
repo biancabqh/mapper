@@ -417,6 +417,7 @@ function openProfileModal() {
 
     if (tracker) tracker.renderPrivacyBubbleList();
     renderSharingSettings();
+    renderSkinPicker();
     renderBgDiagnostics();
 
     const note = document.getElementById('username-note');
@@ -917,6 +918,7 @@ class MapTracker {
                     return;
                 }
                 if (document.body.classList.contains('share-mode')) return;
+                if (gameState && this.userId) { gameTapMove(e.latlng); return; }
                 const slider = document.getElementById('show-friends-slider');
                 if (slider && slider.checked) {
                     const hit = this.findFriendDotAt(e.containerPoint);
@@ -1348,6 +1350,13 @@ class MapTracker {
 
                 ctx.globalCompositeOperation = 'source-over';
                 ctx.drawImage(this.circleCanvas, ux, uy, uw, uh, ux, uy, uw, uh);
+            }
+            // Dot skin effect over my own (already culled + decimated)
+            // circles only; batched + capped in drawSkinCircles so the
+            // fog redraw stays in its perf budget. Heatmap keeps its
+            // overlap signal unskinned; the pointer stays skinned.
+            if (!this.heatmapEnabled && mine.pts.length) {
+                drawSkinCircles(ctx, mine.pts, drawRadius, hexToRgb(this.color));
             }
         }
     }
@@ -2313,6 +2322,7 @@ class MapTracker {
         this.watchId = navigator.geolocation.watchPosition(
             (position) => {
                 if (!this.userId) return;
+                gameOnRealFix();
                 const { latitude, longitude } = position.coords;
                 this.addVisitedLocation(latitude, longitude);
                 this.updateDisplay(latitude, longitude);
@@ -2354,6 +2364,7 @@ class MapTracker {
             this.guestWatchId = navigator.geolocation.watchPosition(
                 (position) => {
                     if (this.userId) return;
+                    gameOnRealFix();
                     const { latitude, longitude } = position.coords;
                     this.updateDisplay(latitude, longitude);
                     this.updateCurrentMarker(latitude, longitude);
@@ -2436,9 +2447,10 @@ class MapTracker {
         } else {
             inner = `<span class="location-pointer-dot"></span>`;
         }
+        const skin = this.userId ? currentSkin() : 'plain';
         return L.divIcon({
             className: 'location-pointer-icon',
-            html: `<div class="location-pointer" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face">${inner}</span></div>`,
+            html: `<div class="location-pointer skin-${skin}" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face">${inner}</span></div>`,
             iconSize: [42, 42],
             iconAnchor: [21, 21],
         });
@@ -2497,6 +2509,7 @@ class MapTracker {
             // END DEBUG
         }
         this.updateRecenterButton();
+        gameOnPlayerMove();
     }
 
     updateDisplay(lat, lon) {
@@ -2718,6 +2731,7 @@ let _lastPlaceSearchAt = 0;
 function openPlaceSearch() {
     if (!currentProfile) { window.openMapperAuth(false); return; }
     closePlacesPanel();
+    closeGamesPanel();
     document.getElementById('place-search').classList.remove('hidden');
     document.getElementById('place-search-input').focus();
 }
@@ -2840,6 +2854,7 @@ async function searchPlaces(query) {
 function openPlacesPanel() {
     if (!currentProfile) { window.openMapperAuth(false); return; }
     closePlaceSearch();
+    closeGamesPanel();
     if (tracker) tracker.renderPlacesList();
     document.getElementById('places-panel').classList.remove('hidden');
 }
@@ -2943,6 +2958,8 @@ function resetSignedOutUi() {
     closeDotCard();
     closePlaceSearch();
     closePlacesPanel();
+    closeGamesPanel();
+    stopGame();
     hideMapPlaceMenu();
     _sharingCache = { key: null, value: {} };
     if (tracker) {
@@ -3665,17 +3682,22 @@ function inviteText() {
     return `I'm on Mapper${who} — create an account and friend me to see where we've been!${url}`;
 }
 
+// Returns the names of any perks this invite just unlocked ([] when
+// the share was cancelled / failed). Callers in the skin picker and
+// games panel surface that; the share bar keeps its own status text.
 async function shareThroughMessages(statusEl) {
     const text = inviteText();
     if (navigator.share) {
-        try { await navigator.share({ title: 'Mapper', text }); return; }
-        catch (e) { if (e && e.name === 'AbortError') return; }
+        try { await navigator.share({ title: 'Mapper', text }); return recordInviteAction(); }
+        catch (e) { if (e && e.name === 'AbortError') return []; }
     }
     try {
         await navigator.clipboard.writeText(text);
         statusEl.textContent = 'Message copied';
+        return recordInviteAction();
     } catch (e) {
         statusEl.textContent = text;
+        return [];
     }
 }
 document.getElementById('share-messages').addEventListener('click', () =>
@@ -4819,7 +4841,667 @@ function refreshLocalSurfaces() {
     closePostComposer();
     closeThread();
     if (!currentProfile && _activeTab !== 'map') switchTab('map');
+    if (!currentProfile) stopGame();
+    renderSkinPicker();
+    renderGamesPanel();
     renderNoteMarkers();
     renderFeed();
     renderMessagesList();
 }
+
+// ---- dot skins, invite unlocks, games (local-only) ------------------
+// Unlocks are tracked per user in localStorage on this device only.
+// The invite count is a local proxy until invites sync: invite/share
+// actions taken here + friends count. Unlocks, once earned, stay
+// earned (same shape as the perk_unlocks table in schema-v2.sql:
+// perk ids below are the values redeem_invite() grants server-side).
+// Game sessions are stored in the game_sessions / game_participants /
+// game_captures shape so they can sync later without reshaping.
+const PERKS = [
+    { id: 'skin_plain', kind: 'skin', skin: 'plain', name: 'Plain', invites: 0 },
+    { id: 'skin_glow', kind: 'skin', skin: 'glow', name: 'Glowing', invites: 1 },
+    { id: 'skin_ring', kind: 'skin', skin: 'ring', name: 'Ring pulse', invites: 2 },
+    { id: 'skin_sparkle', kind: 'skin', skin: 'sparkle', name: 'Sparkle', invites: 3 },
+    { id: 'skin_flaming', kind: 'skin', skin: 'flaming', name: 'Flaming', invites: 5 },
+    { id: 'game_capture_dots', kind: 'game', game: 'capture', name: 'Capture dots', invites: 0 },
+    { id: 'game_cover_area', kind: 'game', game: 'cover', name: 'Cover area', invites: 3 },
+];
+const LOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+function loadPerks() {
+    const raw = loadLocal('perks', null);
+    const state = (raw && typeof raw === 'object') ? raw : {};
+    return {
+        inviteActions: Number.isFinite(state.inviteActions) ? state.inviteActions : 0,
+        friendsSeen: Number.isFinite(state.friendsSeen) ? state.friendsSeen : 0,
+        unlocked: Array.isArray(state.unlocked) ? state.unlocked.filter(id => typeof id === 'string') : [],
+        skin: typeof state.skin === 'string' ? state.skin : 'plain',
+    };
+}
+function savePerks(state) { saveLocal('perks', state); }
+function inviteCount(state = loadPerks()) {
+    return state.inviteActions + state.friendsSeen;
+}
+// Folds the current proxy count into the stored unlock list (unlocks
+// never regress). Returns { state, unlocked:Set, newly:[perk] }.
+function computeUnlocks() {
+    const state = loadPerks();
+    const count = inviteCount(state);
+    const unlocked = new Set(state.unlocked);
+    const newly = [];
+    for (const perk of PERKS) {
+        if (count >= perk.invites && !unlocked.has(perk.id)) {
+            unlocked.add(perk.id);
+            newly.push(perk);
+        }
+    }
+    if (newly.length) {
+        state.unlocked = [...unlocked];
+        savePerks(state);
+    }
+    return { state, unlocked, newly };
+}
+function isPerkUnlocked(perkId) {
+    return computeUnlocks().unlocked.has(perkId);
+}
+function currentSkin() {
+    if (!localUserId()) return 'plain';
+    const { state, unlocked } = computeUnlocks();
+    const perk = PERKS.find(p => p.kind === 'skin' && p.skin === state.skin);
+    return (perk && unlocked.has(perk.id)) ? state.skin : 'plain';
+}
+function selectSkin(skin) {
+    const perk = PERKS.find(p => p.kind === 'skin' && p.skin === skin);
+    if (!perk || !isPerkUnlocked(perk.id)) return false;
+    const state = loadPerks();
+    state.skin = skin;
+    savePerks(state);
+    if (tracker) {
+        tracker.updateMask();
+        if (currentProfile) tracker.setMarkerProfile(currentProfile);
+    }
+    renderSkinPicker();
+    return true;
+}
+// One completed invite/share action. Returns newly unlocked perk names.
+function recordInviteAction() {
+    if (!localUserId()) return [];
+    const state = loadPerks();
+    state.inviteActions += 1;
+    savePerks(state);
+    const { newly } = computeUnlocks();
+    renderSkinPicker();
+    renderGamesPanel();
+    return newly.map(p => p.name);
+}
+// Friends count is half the proxy; refresh it whenever the picker or
+// games panel renders (cached by getFriends, rerenders only on change).
+function refreshFriendsCount() {
+    if (!currentProfile) return;
+    getFriends().then(friends => {
+        const state = loadPerks();
+        if (friends.length > state.friendsSeen) {
+            state.friendsSeen = friends.length;
+            savePerks(state);
+            computeUnlocks();
+            renderSkinPicker();
+            renderGamesPanel();
+        }
+    }).catch(() => { /* offline: keep the last known count */ });
+}
+async function inviteFromPanel(statusEl) {
+    const newly = await shareThroughMessages(statusEl);
+    if (newly.length && statusEl) {
+        statusEl.textContent = `Unlocked: ${newly.join(', ')}`;
+    }
+    renderSkinPicker();
+    renderGamesPanel();
+}
+
+function renderSkinPicker() {
+    const picker = document.getElementById('skin-picker');
+    if (!picker) return;
+    const { state, unlocked } = computeUnlocks();
+    const countEl = document.getElementById('skin-invite-count');
+    if (countEl) countEl.textContent = String(inviteCount(state));
+    const color = /^#[0-9a-f]{6}$/i.test(currentProfile?.color || '')
+        ? currentProfile.color : '#1d6a43';
+    const selected = currentSkin();
+    picker.innerHTML = '';
+    for (const perk of PERKS.filter(p => p.kind === 'skin')) {
+        const isUnlocked = unlocked.has(perk.id);
+        const isSelected = selected === perk.skin;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'skin-option' + (isSelected ? ' selected' : '') +
+            (isUnlocked ? '' : ' locked');
+        btn.dataset.skin = perk.skin;
+        btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+        if (!isUnlocked) btn.disabled = true;
+        const stateLabel = isSelected ? 'Selected'
+            : isUnlocked ? 'Unlocked'
+            : `${perk.invites} invite${perk.invites === 1 ? '' : 's'}`;
+        btn.innerHTML =
+            `<span class="skin-preview skin-${perk.skin}" style="--pointer-color:${color}" aria-hidden="true">` +
+            '<span class="location-pointer-pulse"></span>' +
+            `<span class="location-pointer-face" style="background:${color}"><span class="skin-preview-dot"></span></span></span>` +
+            `<span class="skin-option-name">${perk.name}</span>` +
+            `<span class="skin-option-state">${isUnlocked ? '' : LOCK_SVG}${stateLabel}</span>`;
+        btn.addEventListener('click', () => selectSkin(perk.skin));
+        picker.appendChild(btn);
+    }
+    refreshFriendsCount();
+}
+document.getElementById('skin-invite-btn').addEventListener('click', () =>
+    inviteFromPanel(document.getElementById('skin-status')));
+
+// Skin effect over my own uncovered circles. pts is the fog redraw's
+// already culled + decimated flat [x, y, ...] list, so this is a few
+// batched paths over a capped stride of it — never per-point gradients
+// or shadows. Skipped when circles are tiny on screen (far zoom-out),
+// where the pointer still carries the skin. Static between redraws,
+// so prefers-reduced-motion needs nothing extra here.
+function drawSkinCircles(ctx, pts, radius, rgb) {
+    const skin = currentSkin();
+    if (skin === 'plain' || radius < 3 || !pts.length) return;
+    // Thin again for the effect: uncovered circles overlap heavily, so
+    // rimming every one turns into scribble. One effect circle per
+    // ~radius-sized cell keeps the look and caps the path size.
+    const cell = Math.max(24, radius * 0.85);
+    const seen = new Set();
+    const effect = [];
+    for (let i = 0; i < pts.length && effect.length < 5200; i += 2) {
+        const key = Math.floor(pts[i] / cell) * 100000 + Math.floor(pts[i + 1] / cell);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        effect.push(pts[i], pts[i + 1]);
+    }
+    const total = effect.length / 2;
+    const batchedCircles = (r) => {
+        ctx.beginPath();
+        for (let i = 0; i < total; i++) {
+            const x = effect[i * 2], y = effect[i * 2 + 1];
+            ctx.moveTo(x + r, y);
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+        }
+    };
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    if (skin === 'glow') {
+        ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)`;
+        batchedCircles(radius * 1.18);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.38)`;
+        ctx.lineWidth = Math.max(1.2, radius * 0.045);
+        batchedCircles(radius * 0.99);
+        ctx.stroke();
+    } else if (skin === 'ring') {
+        ctx.strokeStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.5)`;
+        ctx.lineWidth = Math.max(1.2, radius * 0.045);
+        batchedCircles(radius * 1.1);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.28)`;
+        batchedCircles(radius * 0.8);
+        ctx.stroke();
+    } else if (skin === 'flaming') {
+        ctx.fillStyle = 'rgba(255, 110, 0, 0.08)';
+        batchedCircles(radius * 1.12);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 93, 4, 0.5)';
+        ctx.lineWidth = Math.max(1.5, radius * 0.055);
+        batchedCircles(radius * 1.02);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 190, 60, 0.55)';
+        ctx.lineWidth = Math.max(1, radius * 0.035);
+        batchedCircles(radius * 0.88);
+        ctx.stroke();
+    } else if (skin === 'sparkle') {
+        ctx.strokeStyle = 'rgba(245, 185, 33, 0.32)';
+        ctx.lineWidth = Math.max(1, radius * 0.04);
+        batchedCircles(radius * 1.02);
+        ctx.stroke();
+        // 4-point stars on a capped subset, offset by a hash of the
+        // screen position so they sit still between redraws at rest.
+        const starStride = Math.max(1, Math.ceil(total / 160));
+        const size = Math.min(7.5, Math.max(3, radius * 0.16));
+        ctx.fillStyle = 'rgba(255, 214, 90, 0.85)';
+        ctx.beginPath();
+        for (let i = 0; i < total; i += starStride) {
+            const h = Math.abs(Math.sin(effect[i * 2] * 12.9898 + effect[i * 2 + 1] * 78.233) * 43758.5453) % 1;
+            const x = effect[i * 2] + (h - 0.5) * radius * 0.9;
+            const y = effect[i * 2 + 1] - radius * 0.35 - h * radius * 0.4;
+            const s = size * (0.7 + h * 0.6);
+            const w = s * 0.28;
+            ctx.moveTo(x, y - s);
+            ctx.lineTo(x + w, y - w);
+            ctx.lineTo(x + s, y);
+            ctx.lineTo(x + w, y + w);
+            ctx.lineTo(x, y + s);
+            ctx.lineTo(x - w, y + w);
+            ctx.lineTo(x - s, y);
+            ctx.lineTo(x - w, y - w);
+            ctx.closePath();
+        }
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+// ---- games ------------------------------------------------------------
+const CAPTURE_RADIUS_M = 75;
+const CAPTURE_TARGETS = 5;
+const COVER_CIRCLE_M = 100;
+let gameState = null;
+
+function loadGames() {
+    const raw = loadLocal('games', null);
+    const state = (raw && typeof raw === 'object') ? raw : {};
+    const best = (state.best && typeof state.best === 'object') ? state.best : {};
+    return {
+        best: {
+            capture: Number.isFinite(best.capture) ? best.capture : 0,
+            cover: (best.cover && typeof best.cover === 'object') ? best.cover : {},
+        },
+        sessions: Array.isArray(state.sessions) ? state.sessions : [],
+    };
+}
+function saveGames(state) { saveLocal('games', state); }
+
+function openGamesPanel() {
+    if (!currentProfile) { window.openMapperAuth(false); return; }
+    closePlaceSearch();
+    closePlacesPanel();
+    document.getElementById('games-panel').classList.remove('hidden');
+    renderGamesPanel();
+}
+function closeGamesPanel() {
+    const panel = document.getElementById('games-panel');
+    if (panel) panel.classList.add('hidden');
+}
+document.getElementById('games-btn').addEventListener('click', openGamesPanel);
+document.getElementById('games-close').addEventListener('click', closeGamesPanel);
+document.getElementById('games-invite-btn').addEventListener('click', () =>
+    inviteFromPanel(document.getElementById('games-status')));
+
+function segmentedValue(id, attr) {
+    const active = document.querySelector(`#${id} button.active`);
+    return active ? active.dataset[attr] : null;
+}
+function wireSegmented(id, onChange) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            el.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+            if (onChange) onChange();
+        });
+    });
+}
+wireSegmented('capture-time');
+wireSegmented('cover-size', renderGamesPanel);
+wireSegmented('cover-time');
+wireSegmented('cover-centre');
+
+function renderGamesPanel() {
+    const panel = document.getElementById('games-panel');
+    if (!panel) return;
+    const { state, unlocked } = computeUnlocks();
+    const countEl = document.getElementById('games-invite-count');
+    if (countEl) countEl.textContent = String(inviteCount(state));
+    const games = loadGames();
+    document.getElementById('capture-best').textContent = String(games.best.capture);
+    const radius = segmentedValue('cover-size', 'radius') || '1000';
+    const coverBest = games.best.cover[radius];
+    document.getElementById('cover-best').textContent =
+        `${Number.isFinite(coverBest) ? coverBest : 0}%`;
+    for (const perk of PERKS.filter(p => p.kind === 'game')) {
+        const btn = document.getElementById(`${perk.game}-start`);
+        if (!btn) continue;
+        if (unlocked.has(perk.id)) {
+            btn.disabled = false;
+            btn.textContent = 'Start';
+        } else {
+            btn.disabled = true;
+            btn.innerHTML = `${LOCK_SVG}${perk.invites} invites`;
+        }
+    }
+    refreshFriendsCount();
+}
+
+function gamePlayerPos() {
+    if (gameState && gameState.tapPos) return gameState.tapPos;
+    if (tracker && tracker.currentMarker) return tracker.currentMarker.getLatLng();
+    return null;
+}
+function offsetLatLng(lat, lng, eastM, northM) {
+    return {
+        lat: lat + northM / 111320,
+        lng: lng + eastM / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180))),
+    };
+}
+function gameHudUpdate() {
+    if (!gameState) return;
+    document.getElementById('game-hud-name').textContent =
+        gameState.type === 'capture' ? 'Capture dots' : 'Cover area';
+    document.getElementById('game-hud-score').textContent =
+        gameState.type === 'capture'
+            ? String(gameState.score)
+            : `${gameState.coveredPct.toFixed(0)}%`;
+    const left = Math.max(0, Math.ceil((gameState.endsAt - Date.now()) / 1000));
+    document.getElementById('game-hud-time').textContent =
+        `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+}
+function startGameCommon(state) {
+    stopGame();
+    gameState = state;
+    gameState.layer = L.layerGroup().addTo(tracker.map);
+    gameState.tapPos = null;
+    gameState.playerMarker = null;
+    closeGamesPanel();
+    document.getElementById('game-results').classList.add('hidden');
+    document.getElementById('games-list').classList.remove('hidden');
+    document.getElementById('game-hud').classList.remove('hidden');
+    gameHudUpdate();
+    gameState.tickTimer = setInterval(gameTick, 250);
+}
+function cleanupGame() {
+    if (!gameState) return;
+    clearInterval(gameState.tickTimer);
+    if (tracker && tracker.map && gameState.layer) tracker.map.removeLayer(gameState.layer);
+    gameState = null;
+    document.getElementById('game-hud').classList.add('hidden');
+}
+function stopGame() { cleanupGame(); }
+document.getElementById('game-hud-end').addEventListener('click', () => finishGame());
+
+function gameTick() {
+    if (!gameState) return;
+    if (Date.now() >= gameState.endsAt) { finishGame(); return; }
+    if (gameState.type === 'capture') checkCaptures();
+    else coverTrailFromPlayer();
+    gameHudUpdate();
+}
+// Real GPS movement ends tap-to-move; the marker takes over again.
+function gameOnRealFix() {
+    if (gameState && gameState.tapPos) {
+        gameState.tapPos = null;
+        if (gameState.playerMarker && gameState.layer) {
+            gameState.layer.removeLayer(gameState.playerMarker);
+            gameState.playerMarker = null;
+        }
+    }
+}
+function gameOnPlayerMove() {
+    if (!gameState) return;
+    if (gameState.type === 'capture') checkCaptures();
+    else coverTrailFromPlayer();
+    gameHudUpdate();
+}
+// Tap-to-move (game only — never records a visited location, so fake
+// movement can't pollute the real map). Shift+drag and real GPS move
+// the actual marker and feed the same checks.
+function gameTapMove(latlng) {
+    if (!gameState || !tracker || !tracker.map) return;
+    gameState.tapPos = { lat: latlng.lat, lng: latlng.lng };
+    if (!gameState.playerMarker) {
+        const color = /^#[0-9a-f]{6}$/i.test(currentProfile?.color || '')
+            ? currentProfile.color : '#1d6a43';
+        gameState.playerMarker = L.marker([latlng.lat, latlng.lng], {
+            icon: L.divIcon({
+                className: 'game-player-icon',
+                html: `<div class="game-player-dot skin-${currentSkin()}" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face"><span class="skin-preview-dot"></span></span></div>`,
+                iconSize: [42, 42],
+                iconAnchor: [21, 21],
+            }),
+            interactive: false,
+            keyboard: false,
+        }).addTo(gameState.layer);
+    } else {
+        gameState.playerMarker.setLatLng([latlng.lat, latlng.lng]);
+    }
+    gameOnPlayerMove();
+}
+
+// Capture dots
+function spawnCaptureTarget() {
+    const pos = gamePlayerPos() || tracker.map.getCenter();
+    for (let attempt = 0; attempt < 12; attempt++) {
+        const bearing = Math.random() * Math.PI * 2;
+        const dist = 140 + Math.random() * 510;
+        const spot = offsetLatLng(pos.lat, pos.lng,
+            Math.sin(bearing) * dist, Math.cos(bearing) * dist);
+        const tooClose = gameState.targets.some(t =>
+            MapTracker.distanceMeters(spot.lat, spot.lng, t.lat, t.lng) < 120);
+        if (tooClose && attempt < 11) continue;
+        const target = { id: localId(), lat: spot.lat, lng: spot.lng };
+        target.circle = L.circle([spot.lat, spot.lng], {
+            radius: CAPTURE_RADIUS_M,
+            color: '#bc3229', weight: 1.5, dashArray: '5 5',
+            fillColor: '#bc3229', fillOpacity: 0.08,
+            interactive: false,
+        }).addTo(gameState.layer);
+        target.marker = L.marker([spot.lat, spot.lng], {
+            icon: L.divIcon({
+                className: 'game-target-icon',
+                html: '<div class="game-target"></div>',
+                iconSize: [34, 34],
+                iconAnchor: [17, 17],
+            }),
+            interactive: false,
+            keyboard: false,
+        }).addTo(gameState.layer);
+        gameState.targets.push(target);
+        return;
+    }
+}
+function checkCaptures() {
+    if (!gameState || gameState.type !== 'capture') return;
+    const pos = gamePlayerPos();
+    if (!pos) return;
+    for (const target of [...gameState.targets]) {
+        if (MapTracker.distanceMeters(pos.lat, pos.lng, target.lat, target.lng) <= CAPTURE_RADIUS_M) {
+            gameState.targets = gameState.targets.filter(t => t !== target);
+            gameState.layer.removeLayer(target.marker);
+            gameState.layer.removeLayer(target.circle);
+            gameState.score += 1;
+            gameState.captures.push({
+                lat: target.lat, lng: target.lng, points: 1,
+                ts: new Date().toISOString(),
+            });
+            spawnCaptureTarget();
+        }
+    }
+}
+function startCaptureGame() {
+    if (!tracker || !tracker.map || !isPerkUnlocked('game_capture_dots')) return;
+    const minutes = Number(segmentedValue('capture-time', 'minutes') || 2);
+    const now = Date.now();
+    startGameCommon({
+        type: 'capture',
+        startedAt: now,
+        endsAt: now + minutes * 60000,
+        score: 0,
+        targets: [],
+        captures: [],
+        settings: { minutes, captureRadiusM: CAPTURE_RADIUS_M, targets: CAPTURE_TARGETS },
+    });
+    for (let i = 0; i < CAPTURE_TARGETS; i++) spawnCaptureTarget();
+    const pos = gamePlayerPos();
+    if (pos) tracker.map.flyTo([pos.lat, pos.lng], Math.max(tracker.map.getZoom(), 15),
+        { duration: 0.45 });
+    gameHudUpdate();
+}
+document.getElementById('capture-start').addEventListener('click', startCaptureGame);
+
+// Cover area
+function coverSamples(radiusM) {
+    const spacing = Math.max(20, radiusM / 16);
+    const samples = [];
+    for (let x = -radiusM; x <= radiusM; x += spacing) {
+        for (let y = -radiusM; y <= radiusM; y += spacing) {
+            if (x * x + y * y <= radiusM * radiusM) samples.push({ x, y });
+        }
+    }
+    return samples;
+}
+// Pure % covered: share of grid samples inside the area that fall
+// within coverRadiusM of any trail point (metres from the centre).
+function computeCoverPercent(samples, trail, coverRadiusM) {
+    if (!samples.length || !trail.length) return 0;
+    const r2 = coverRadiusM * coverRadiusM;
+    let covered = 0;
+    for (const sample of samples) {
+        for (const point of trail) {
+            const dx = sample.x - point.x;
+            if (dx > coverRadiusM || dx < -coverRadiusM) continue;
+            const dy = sample.y - point.y;
+            if (dx * dx + dy * dy <= r2) { covered++; break; }
+        }
+    }
+    return (covered / samples.length) * 100;
+}
+function coverTrailFromPlayer() {
+    if (!gameState || gameState.type !== 'cover') return;
+    const pos = gamePlayerPos();
+    if (!pos) return;
+    const centre = gameState.centre;
+    const point = {
+        x: (pos.lng - centre.lng) * 111320 * Math.cos(centre.lat * Math.PI / 180),
+        y: (pos.lat - centre.lat) * 111320,
+    };
+    const last = gameState.trail[gameState.trail.length - 1];
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 15) return;
+    gameState.trail.push(point);
+    gameState.captures.push({
+        lat: pos.lat, lng: pos.lng, points: 0, ts: new Date().toISOString(),
+    });
+    if (gameState.trail.length <= 600) {
+        L.circle([pos.lat, pos.lng], {
+            radius: COVER_CIRCLE_M,
+            stroke: false, fillColor: '#1d6a43', fillOpacity: 0.2,
+            interactive: false,
+            renderer: gameState.canvasRenderer,
+        }).addTo(gameState.layer);
+    }
+    gameState.coveredPct = computeCoverPercent(
+        gameState.samples, gameState.trail, COVER_CIRCLE_M);
+    gameState.score = Math.round(gameState.coveredPct * 10) / 10;
+}
+function startCoverGame() {
+    if (!tracker || !tracker.map || !isPerkUnlocked('game_cover_area')) return;
+    const radiusM = Number(segmentedValue('cover-size', 'radius') || 1000);
+    const minutes = Number(segmentedValue('cover-time', 'minutes') || 10);
+    const centreChoice = segmentedValue('cover-centre', 'centre') || 'me';
+    const pos = gamePlayerPos();
+    const centreLatLng = (centreChoice === 'me' && pos) ? pos : tracker.map.getCenter();
+    const centre = { lat: centreLatLng.lat, lng: centreLatLng.lng };
+    const now = Date.now();
+    startGameCommon({
+        type: 'cover',
+        startedAt: now,
+        endsAt: now + minutes * 60000,
+        score: 0,
+        coveredPct: 0,
+        centre,
+        radiusM,
+        samples: coverSamples(radiusM),
+        trail: [],
+        captures: [],
+        canvasRenderer: L.canvas({ padding: 0.5 }),
+        settings: { minutes, radiusM, coverCircleM: COVER_CIRCLE_M, centre },
+    });
+    L.circle([centre.lat, centre.lng], {
+        radius: radiusM,
+        color: '#1d6a43', weight: 2, dashArray: '7 6',
+        fillColor: '#1d6a43', fillOpacity: 0.05,
+        interactive: false,
+    }).addTo(gameState.layer);
+    tracker.map.flyTo([centre.lat, centre.lng],
+        radiusM <= 500 ? 15 : radiusM <= 1000 ? 14 : 13, { duration: 0.45 });
+    coverTrailFromPlayer();
+    gameHudUpdate();
+}
+document.getElementById('cover-start').addEventListener('click', startCoverGame);
+
+// Deterministic local sample scores for friends (labelled as such in
+// the UI) until game_participants syncs real ones. Same friend, same
+// game, same day -> same sample.
+function sampleFriendScore(friendId, type) {
+    const seedText = `${friendId}:${type}:${new Date().toISOString().slice(0, 10)}`;
+    let hash = 2166136261;
+    for (let i = 0; i < seedText.length; i++) {
+        hash ^= seedText.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    const unit = ((hash >>> 0) % 10000) / 10000;
+    return type === 'capture'
+        ? 3 + Math.floor(unit * 12)
+        : Math.round((15 + unit * 55) * 10) / 10;
+}
+async function renderGameResults(finished) {
+    const suffix = finished.type === 'cover' ? '%' : '';
+    document.getElementById('game-results-title').textContent =
+        finished.type === 'capture' ? 'Capture dots' : 'Cover area';
+    document.getElementById('game-result-value').textContent =
+        `${finished.score}${suffix}`;
+    document.getElementById('game-result-best').textContent =
+        `${finished.best}${suffix}`;
+    const list = document.getElementById('game-scores-list');
+    list.innerHTML = '';
+    const rows = [{ name: 'You', score: finished.score, me: true }];
+    const friends = await getFriends().catch(() => []);
+    for (const friend of friends) {
+        rows.push({ name: friend.username,
+            score: sampleFriendScore(friend.id, finished.type), me: false });
+    }
+    rows.sort((a, b) => b.score - a.score);
+    for (const row of rows) {
+        const el = document.createElement('div');
+        el.className = 'game-score-row' + (row.me ? ' me' : '');
+        const name = document.createElement('span');
+        name.textContent = row.name;
+        const score = document.createElement('span');
+        score.textContent = `${row.score}${suffix}`;
+        el.append(name, score);
+        list.appendChild(el);
+    }
+}
+function finishGame() {
+    if (!gameState) return;
+    const finished = gameState;
+    if (finished.type === 'capture') checkCaptures();
+    else coverTrailFromPlayer();
+    const games = loadGames();
+    let best;
+    if (finished.type === 'capture') {
+        best = Math.max(games.best.capture, finished.score);
+        games.best.capture = best;
+    } else {
+        const key = String(finished.radiusM);
+        best = Math.max(games.best.cover[key] || 0, finished.score);
+        games.best.cover[key] = best;
+    }
+    games.sessions.push({
+        id: localId(),
+        gameType: finished.type === 'capture' ? 'capture_dots' : 'cover_area',
+        status: 'finished',
+        settings: finished.settings,
+        score: finished.score,
+        startedAt: new Date(finished.startedAt).toISOString(),
+        endedAt: new Date().toISOString(),
+        captures: finished.captures,
+    });
+    games.sessions = games.sessions.slice(-50);
+    saveGames(games);
+    cleanupGame();
+    document.getElementById('games-panel').classList.remove('hidden');
+    document.getElementById('games-list').classList.add('hidden');
+    document.getElementById('game-results').classList.remove('hidden');
+    renderGamesPanel();
+    renderGameResults({ type: finished.type, score: finished.score, best });
+}
+document.getElementById('game-results-close').addEventListener('click', () => {
+    document.getElementById('game-results').classList.add('hidden');
+    document.getElementById('games-list').classList.remove('hidden');
+    renderGamesPanel();
+});

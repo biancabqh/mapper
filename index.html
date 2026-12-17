@@ -177,6 +177,9 @@
                 <button type="button" id="places-btn" class="rail-btn" aria-label="Places" title="Places">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 3.9 1.1 5.6-5.1-2.8-5.1 2.8 1.1-5.6L3.8 9.5l5.7-.7L12 3.6z"/></svg>
                 </button>
+                <button type="button" id="games-btn" class="rail-btn" aria-label="Games" title="Games">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>
+                </button>
                 <div id="zoom-controls" role="group" aria-label="Zoom">
                     <button type="button" id="zoom-in-btn" aria-label="Zoom in" title="Zoom in">+</button>
                     <button type="button" id="zoom-out-btn" aria-label="Zoom out" title="Zoom out">−</button>
@@ -234,6 +237,70 @@
                 <div id="notes-list" class="places-list"></div>
                 <p id="notes-empty" class="places-empty">No notes yet</p>
                 <button type="button" id="add-note-btn" class="places-add-btn">Add note</button>
+            </div>
+
+            <div id="games-panel" class="map-panel hidden" role="dialog" aria-label="Games">
+                <div class="map-panel-head">
+                    <h2>Games</h2>
+                    <button type="button" class="map-panel-close" id="games-close" aria-label="Close games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div class="invite-row">
+                    <span class="invite-count">Invites <strong id="games-invite-count">0</strong></span>
+                    <button type="button" id="games-invite-btn" class="invite-btn">Invite</button>
+                </div>
+                <p id="games-status" class="panel-status" role="status"></p>
+
+                <div id="game-results" class="hidden">
+                    <h3 class="places-heading" id="game-results-title">Score</h3>
+                    <p class="game-result-score"><span id="game-result-value">0</span><span class="game-result-best">Best <span id="game-result-best">0</span></span></p>
+                    <h4 class="game-scores-heading">Scores (local sample)</h4>
+                    <div id="game-scores-list"></div>
+                    <button type="button" id="game-results-close" class="places-add-btn">Done</button>
+                </div>
+
+                <div id="games-list">
+                    <div class="game-card" id="game-card-capture">
+                        <div class="game-card-head">
+                            <h3>Capture dots</h3>
+                            <span class="game-best">Best <span id="capture-best">0</span></span>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Capture dots time" id="capture-time">
+                            <button type="button" data-minutes="1">1 min</button>
+                            <button type="button" data-minutes="2" class="active">2 min</button>
+                            <button type="button" data-minutes="5">5 min</button>
+                        </div>
+                        <button type="button" id="capture-start" class="game-start">Start</button>
+                    </div>
+                    <div class="game-card" id="game-card-cover">
+                        <div class="game-card-head">
+                            <h3>Cover area</h3>
+                            <span class="game-best">Best <span id="cover-best">0%</span></span>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Cover area size" id="cover-size">
+                            <button type="button" data-radius="500">500 m</button>
+                            <button type="button" data-radius="1000" class="active">1 km</button>
+                            <button type="button" data-radius="2000">2 km</button>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Cover area time" id="cover-time">
+                            <button type="button" data-minutes="5">5 min</button>
+                            <button type="button" data-minutes="10" class="active">10 min</button>
+                            <button type="button" data-minutes="20">20 min</button>
+                        </div>
+                        <div class="segmented" role="group" aria-label="Cover area centre" id="cover-centre">
+                            <button type="button" data-centre="me" class="active">Centre: me</button>
+                            <button type="button" data-centre="map">Centre: map</button>
+                        </div>
+                        <button type="button" id="cover-start" class="game-start">Start</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="game-hud" class="hidden" role="status">
+                <span id="game-hud-name">Capture dots</span>
+                <span id="game-hud-score">0</span>
+                <span id="game-hud-time">2:00</span>
+                <span id="game-hud-hint">Tap to move</span>
+                <button type="button" id="game-hud-end">End</button>
             </div>
 
             <div id="place-mode-banner" class="hidden" role="status">
@@ -549,6 +616,17 @@
                     <h4>Sharing</h4>
                     <div id="sharing-list"></div>
                     <p id="sharing-empty">No friends yet</p>
+                </div>
+                <div class="skin-settings">
+                    <div class="skin-settings-head">
+                        <h4>Dot skin</h4>
+                        <span class="invite-count">Invites <strong id="skin-invite-count">0</strong></span>
+                    </div>
+                    <div id="skin-picker" role="group" aria-label="Dot skin"></div>
+                    <div class="invite-row">
+                        <button type="button" id="skin-invite-btn" class="invite-btn">Invite</button>
+                        <p id="skin-status" class="panel-status" role="status"></p>
+                    </div>
                 </div>
             </div>
 

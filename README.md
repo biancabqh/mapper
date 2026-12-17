@@ -178,14 +178,38 @@ What each part unlocks once the app is wired to it:
 - `saved_places` — favourites and want-to-go sync across devices.
 - `privacy_bubbles` — privacy bubbles sync across devices (still
   only ever readable by their owner).
-- `invites`, `perk_unlocks`, `redeem_invite(code)` — invite codes,
-  and the inviter unlocks the `invite_accepted` perk when a code is
-  redeemed. Perk rows can only be granted by that function, not by
-  clients directly.
+- `invites`, `perk_unlocks`, `redeem_invite(code)` — invite codes.
+  Redeeming a code grants the inviter perk rows by accepted-invite
+  count: 1 `skin_glow`, 2 `skin_ring`, 3 `skin_sparkle` +
+  `game_cover_area`, 5 `skin_flaming` (plus `invite_accepted`).
+  Perk rows can only be granted by that function, not by clients
+  directly. `profiles.dot_skin` stores the selected skin.
 - `game_sessions`, `game_participants`, `game_captures` — games
   (lobby/active/finished, participants with scores, territory
-  captures) between friends.
+  captures) between friends. `game_type` is `capture_dots` (score =
+  dots) or `cover_area` (score = % covered, one decimal; settings
+  holds radius/minutes/centre).
 
 Running the SQL alone does not change what the app does today — the
 local-only features keep working as-is until a follow-up wires them
 to these tables.
+
+## Dot skins, invite unlocks, games (local-only)
+
+Dot skins (Profile → Settings → Dot skin: Plain, Glowing, Ring
+pulse, Sparkle, Flaming) restyle your own uncovered circles and
+location pointer. Capture dots (target dots spawn nearby; get
+within 75 m before the timer ends) and Cover area (cover as much
+of a 500 m / 1 km / 2 km circle as you can in the time limit; each
+position covers a 100 m circle) are under the target button on the
+map rail. During a game, tap the map to move (game only — it never
+records a visited location), Shift+drag the dot, or just walk.
+
+Skins and Cover area unlock by invite count (1 / 2 / 3 / 5; Plain
+and Capture dots are always available). Until invites sync, the
+count is a local proxy: invite/share actions on this device plus
+your friends count. Selections, unlocks, best scores and finished
+game sessions are stored per user in localStorage on that device
+only; the friend scores on the results screen are a labelled local
+sample, not real results. Running `supabase/schema-v2.sql` (above)
+adds the tables that will make unlocks and multiplayer games real.

@@ -15,8 +15,10 @@
 -- What this adds: notes (+ tags, select-friends visibility, media),
 -- feed posts/comments/likes, messages, dot likes/reactions,
 -- per-friend sharing settings, favourite/want-to-go sync, privacy
--- bubble sync, invites + perk unlocks, and games
--- (sessions/participants/captures). Plus two private storage buckets:
+-- bubble sync, invites + perk unlocks (dot skins + games, granted by
+-- accepted-invite count), the selected dot skin on profiles, and
+-- games (sessions/participants/captures). Plus two private storage
+-- buckets:
 -- 'note-media' and 'feed-media' (upload paths: <user_id>/<file>).
 
 create extension if not exists pgcrypto;
@@ -579,9 +581,19 @@ create policy perk_unlocks_select on public.perk_unlocks
     for select to authenticated
     using (user_id = auth.uid());
 
--- Claim an invite by code: marks it accepted and unlocks the
--- 'invite_accepted' perk for the inviter. Returns the invite id,
--- or null when the code is unknown / used / expired / your own.
+-- Selected dot skin, so the choice syncs and friends can render it.
+-- Values match the app's skin ids; unlocks live in perk_unlocks.
+alter table public.profiles
+    add column if not exists dot_skin text not null default 'plain'
+    check (dot_skin in ('plain', 'glow', 'ring', 'sparkle', 'flaming'));
+
+-- Claim an invite by code: marks it accepted and unlocks perks for
+-- the inviter by their total accepted-invite count:
+--   1 -> skin_glow, 2 -> skin_ring,
+--   3 -> skin_sparkle + game_cover_area, 5 -> skin_flaming
+-- (skin_plain and game_capture_dots need no perk row: always on).
+-- Also grants the legacy 'invite_accepted' perk. Returns the invite
+-- id, or null when the code is unknown / used / expired / your own.
 create or replace function public.redeem_invite(p_code text)
 returns uuid
 language plpgsql
@@ -590,6 +602,7 @@ set search_path = public
 as $$
 declare
     v_invite public.invites%rowtype;
+    v_accepted integer;
 begin
     if auth.uid() is null then
         return null;
@@ -610,6 +623,16 @@ begin
     where id = v_invite.id;
     insert into public.perk_unlocks (user_id, perk, source_invite_id)
     values (v_invite.inviter_id, 'invite_accepted', v_invite.id)
+    on conflict (user_id, perk) do nothing;
+    select count(*) into v_accepted
+    from public.invites
+    where inviter_id = v_invite.inviter_id and status = 'accepted';
+    insert into public.perk_unlocks (user_id, perk, source_invite_id)
+    select v_invite.inviter_id, tier.perk, v_invite.id
+    from (values (1, 'skin_glow'), (2, 'skin_ring'),
+                 (3, 'skin_sparkle'), (3, 'game_cover_area'),
+                 (5, 'skin_flaming')) as tier (needed, perk)
+    where v_accepted >= tier.needed
     on conflict (user_id, perk) do nothing;
     return v_invite.id;
 end;
@@ -633,15 +656,22 @@ create table if not exists public.game_sessions (
     ended_at timestamptz
 );
 
+-- game_type values the app uses: 'capture_dots' (score = dots
+-- captured) and 'cover_area' (score = % of the area covered, one
+-- decimal; settings holds radiusM/minutes/centre/coverCircleM, and
+-- game_captures rows are the trail points / captured dots).
 create table if not exists public.game_participants (
     session_id uuid not null
         references public.game_sessions (id) on delete cascade,
     user_id uuid not null
         references public.profiles (id) on delete cascade,
-    score integer not null default 0,
+    score numeric not null default 0,
     joined_at timestamptz not null default now(),
     primary key (session_id, user_id)
 );
+
+alter table public.game_participants
+    alter column score type numeric;
 
 create table if not exists public.game_captures (
     id uuid primary key default gen_random_uuid(),
