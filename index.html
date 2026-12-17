@@ -238,11 +238,24 @@
                     <button type="button" id="games-invite-btn" class="invite-btn">Invite</button>
                 </div>
                 <p id="games-status" class="panel-status" role="status"></p>
+                <div class="invite-list hidden" aria-label="Your invites"></div>
+
+                <div id="game-lobby" class="hidden">
+                    <h3 class="places-heading" id="game-lobby-title">Lobby</h3>
+                    <div id="game-lobby-players"></div>
+                    <p id="game-lobby-waiting" class="panel-status hidden">Waiting for host to start</p>
+                    <div class="game-lobby-actions">
+                        <button type="button" id="game-lobby-start" class="game-start hidden">Start game</button>
+                        <button type="button" id="game-lobby-play" class="game-start hidden">Play</button>
+                        <button type="button" id="game-lobby-cancel" class="places-add-btn hidden">Cancel lobby</button>
+                        <button type="button" id="game-lobby-leave" class="places-add-btn hidden">Leave</button>
+                    </div>
+                </div>
 
                 <div id="game-results" class="hidden">
                     <h3 class="places-heading" id="game-results-title">Score</h3>
                     <p class="game-result-score"><span id="game-result-value">0</span><span class="game-result-best">Best <span id="game-result-best">0</span></span></p>
-                    <h4 class="game-scores-heading">Scores (local sample)</h4>
+                    <h4 class="game-scores-heading">Scores</h4>
                     <div id="game-scores-list"></div>
                     <button type="button" id="game-results-close" class="places-add-btn">Done</button>
                 </div>
@@ -281,6 +294,9 @@
                         </div>
                         <button type="button" id="cover-start" class="game-start">Start</button>
                     </div>
+                    <h3 class="places-heading">Friend games</h3>
+                    <div id="friend-games-list"></div>
+                    <p id="friend-games-empty" class="places-empty">No friend games yet</p>
                 </div>
             </div>
 
@@ -288,7 +304,7 @@
                 <span id="game-hud-name">Capture dots</span>
                 <span id="game-hud-score">0</span>
                 <span id="game-hud-time">2:00</span>
-                <span id="game-hud-hint">Tap to move</span>
+                <span id="game-hud-hint">Go there to capture</span>
                 <button type="button" id="game-hud-end">End</button>
             </div>
 
@@ -618,6 +634,7 @@
                         <button type="button" id="skin-invite-btn" class="invite-btn">Invite</button>
                         <p id="skin-status" class="panel-status" role="status"></p>
                     </div>
+                    <div class="invite-list hidden" aria-label="Your invites"></div>
                 </div>
             </div>
 

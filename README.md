@@ -169,9 +169,9 @@ read-only.
 4. Check **Table Editor**: you should see the new tables listed
    below, each with RLS enabled.
 
-What each part does (notes/feed/messages/dot reactions, sharing
-settings, saved places and privacy bubbles are wired; invites/skins
-and games are still local-only until their wiring chunk):
+What each part does (all wired: notes/feed/messages/dot reactions,
+sharing settings, saved places, privacy bubbles, invites/skins and
+games):
 
 - `notes`, `note_tags`, `note_visible_to`, `note_media` +
   `note-media` bucket — notes sync across devices and are visible
@@ -199,24 +199,29 @@ and games are still local-only until their wiring chunk):
   also needs that friend to be able to read the bubble + members
   rows; with own-only RLS on `privacy_bubbles` the app cannot hide
   them there.
-- `invites`, `perk_unlocks`, `redeem_invite(code)` — invite codes.
-  Redeeming a code grants the inviter perk rows by accepted-invite
-  count: 1 `skin_glow`, 2 `skin_ring`, 3 `skin_sparkle` +
+- `invites`, `perk_unlocks`, `redeem_invite(code)` — inviting or
+  sharing creates an invite row; the message carries the code and a
+  `?invite=CODE` link, and your invites + status list in Profile →
+  Settings and Games. Opening a link redeems it on sign-in.
+  Redeeming grants the inviter perk rows by accepted-invite count:
+  1 `skin_glow`, 2 `skin_ring`, 3 `skin_sparkle` +
   `game_cover_area`, 5 `skin_flaming` (plus `invite_accepted`).
   Perk rows can only be granted by that function, not by clients
-  directly. `profiles.dot_skin` stores the selected skin.
+  directly. `profiles.dot_skin` stores the selected skin, so it
+  syncs and friends see it on your location icon.
 - `game_sessions`, `game_participants`, `game_captures` — games
-  (lobby/active/finished, participants with scores, territory
-  captures) between friends. `game_type` is `capture_dots` (score =
-  dots) or `cover_area` (score = % covered, one decimal; settings
-  holds radius/minutes/centre).
+  between friends. Host a lobby, friends join from Friend games,
+  the host starts and everyone plays in the same time window on
+  their own GPS; captures/trail points and scores sync, and the
+  results leaderboard is the real participant scores. `game_type`
+  is `capture_dots` (score = dots) or `cover_area` (score = %
+  covered, one decimal; settings holds radius/minutes/centre and
+  the window end).
 
 Running the SQL is required for sync; without it those features
-keep working from the local cache and stay "Sync pending". The
-remaining local-only features keep working as-is until a follow-up
-wires them to their tables.
+keep working from the local cache and stay "Sync pending".
 
-## Dot skins, invite unlocks, games (local-only)
+## Dot skins, invites, games
 
 Dot skins (Profile → Settings → Dot skin: Plain, Glowing, Ring
 pulse, Sparkle, Flaming) restyle your own uncovered circles and
@@ -224,17 +229,18 @@ location pointer. Capture dots (target dots spawn nearby; get
 within 75 m before the timer ends) and Cover area (cover as much
 of a 500 m / 1 km / 2 km circle as you can in the time limit; each
 position covers a 100 m circle) are under the target button on the
-map rail. During a game, tap the map to move (game only — it never
-records a visited location), Shift+drag the dot, or just walk.
+map rail. Games are played by physically going there — your real
+GPS dot has to line up with the target; there is no tap-to-move.
 
-Skins and Cover area unlock by invite count (1 / 2 / 3 / 5; Plain
-and Capture dots are always available). Until invites sync, the
-count is a local proxy: invite/share actions on this device plus
-your friends count. Selections, unlocks, best scores and finished
-game sessions are stored per user in localStorage on that device
-only; the friend scores on the results screen are a labelled local
-sample, not real results. Running `supabase/schema-v2.sql` (above)
-adds the tables that will make unlocks and multiplayer games real.
+Skins and Cover area unlock by accepted invites (1 / 2 / 3 / 5;
+Plain and Capture dots are always available). Unlocks, the
+selected skin, invites and game sessions/scores sync through the
+tables above; localStorage stays as the cache and offline fallback
+(changes queue and push when the connection returns). Best scores
+stay cached on the device. Local-only unlocks from before invites
+synced do not become server perks — only accepted invites grant
+them — and a locally selected skin only uploads if its perk exists
+on the server.
 
 ## Ideas for later
 

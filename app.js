@@ -8,6 +8,22 @@ let recoveryPending = authHashParams.get('type') === 'recovery';
 let isRecovery = false;
 const recoveryLinkError = authHashParams.get('error_code') || authHashParams.get('error');
 
+// Invite links land with ?invite=CODE. Stash the code (it must survive
+// sign-up/sign-in) and strip it from the URL so a reload doesn't
+// redeem twice; redeemPendingInvite() claims it once signed in.
+(function capturePendingInvite() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const code = params.get('invite');
+        if (!code) return;
+        localStorage.setItem('mapper-pending-invite', code.trim().toUpperCase());
+        params.delete('invite');
+        const qs = params.toString();
+        history.replaceState(null, '', window.location.pathname
+            + (qs ? `?${qs}` : '') + window.location.hash);
+    } catch (e) { /* storage unavailable: code stays in the URL */ }
+})();
+
 function clearAuthHash() {
     history.replaceState(null, '', window.location.pathname + window.location.search);
 }
@@ -918,7 +934,6 @@ class MapTracker {
                     return;
                 }
                 if (document.body.classList.contains('share-mode')) return;
-                if (gameState && this.userId) { gameTapMove(e.latlng); return; }
                 const slider = document.getElementById('show-friends-slider');
                 if (slider && slider.checked) {
                     const hit = this.findFriendDotAt(e.containerPoint);
@@ -1719,7 +1734,11 @@ class MapTracker {
         if (!this.userId) return;
         
         // list friends
-        const { data: friendsData, error: friendsError } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${this.userId},user_id_2.eq.${this.userId}`);
+        let { data: friendsData, error: friendsError } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url, dot_skin), friend2:user_id_2(username, color, avatar_url, dot_skin)').or(`user_id_1.eq.${this.userId},user_id_2.eq.${this.userId}`);
+        if (friendsError && isMissingTableError(friendsError)) {
+            // schema-v2 run before dot_skin existed: friends still load
+            ({ data: friendsData, error: friendsError } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${this.userId},user_id_2.eq.${this.userId}`));
+        }
         
         if (friendsError) {
             console.error('Error loading friends:', friendsError);
@@ -1798,6 +1817,7 @@ class MapTracker {
                     color: friendInfo?.color || '#ffffff',
                     username: friendInfo?.username || 'Friend',
                     avatar_url: friendInfo?.avatar_url || null,
+                    dot_skin: friendInfo?.dot_skin || null,
                     locations: visibleLocations.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
                 };
             }
@@ -1842,10 +1862,11 @@ class MapTracker {
             } else {
                 inner = `<span>${escapeHtml((friend.username || '?').trim().charAt(0).toUpperCase() || '?')}</span>`;
             }
+            const skin = validSkin(friend.dot_skin);
             const marker = L.marker([ll.lat, ll.lng], {
                 icon: L.divIcon({
                     className: 'friend-location-icon',
-                    html: `<div class="friend-location-face" style="--friend-color:${color};background:${color};color:${getContrastColor(color)}">${inner}</div>`,
+                    html: `<div class="friend-location-pointer skin-${skin}" style="--pointer-color:${color};color:${getContrastColor(color)}"><span class="location-pointer-pulse"></span><span class="location-pointer-face" style="background:${color}">${inner}</span></div>`,
                     iconSize: [38, 38], iconAnchor: [19, 19],
                 }),
                 keyboard: false,
@@ -2386,7 +2407,6 @@ class MapTracker {
         this.watchId = navigator.geolocation.watchPosition(
             (position) => {
                 if (!this.userId) return;
-                gameOnRealFix();
                 const { latitude, longitude } = position.coords;
                 this.addVisitedLocation(latitude, longitude);
                 this.updateDisplay(latitude, longitude);
@@ -2428,7 +2448,6 @@ class MapTracker {
             this.guestWatchId = navigator.geolocation.watchPosition(
                 (position) => {
                     if (this.userId) return;
-                    gameOnRealFix();
                     const { latitude, longitude } = position.coords;
                     this.updateDisplay(latitude, longitude);
                     this.updateCurrentMarker(latitude, longitude);
@@ -2564,6 +2583,7 @@ class MapTracker {
                     this.currentMarker.setLatLng(e.latlng);
                     this.updateDisplay(e.latlng.lat, e.latlng.lng);
                     this.addVisitedLocation(e.latlng.lat, e.latlng.lng);
+                    gameOnPlayerMove();
                 }
             });
             this.map.on('mouseup', () => {
@@ -3094,7 +3114,10 @@ async function rejectFriendRequest(requestId) {
 
 async function loadFriends(userId) {
     try {
-        const { data, error } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${userId},user_id_2.eq.${userId}`);
+        let { data, error } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url, dot_skin), friend2:user_id_2(username, color, avatar_url, dot_skin)').or(`user_id_1.eq.${userId},user_id_2.eq.${userId}`);
+        if (error && isMissingTableError(error)) {
+            ({ data, error } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${userId},user_id_2.eq.${userId}`));
+        }
         
         if (error) {
             console.error('Friends load error:', error);
@@ -3668,22 +3691,35 @@ document.querySelectorAll('.share-preset').forEach(btn => {
 // keep the circle count honest while panning/zooming behind the box
 setInterval(() => { if (shareState.open) updateShareCount(); }, 1200);
 
-function inviteText() {
+function inviteText(code) {
     const username = currentProfile && currentProfile.username;
     const who = username ? ` as @${username}` : '';
     const url = /^https?:$/.test(window.location.protocol)
-        ? ` ${window.location.origin}${window.location.pathname}` : '';
-    return `I'm on Mapper${who} — create an account and friend me to see where we've been!${url}`;
+        ? ` ${window.location.origin}${window.location.pathname}`
+            + (code ? `?invite=${encodeURIComponent(code)}` : '') : '';
+    const codeText = code ? ` Invite code: ${code}.` : '';
+    return `I'm on Mapper${who} — create an account and friend me to see where we've been!${codeText}${url}`;
 }
 
 // Returns the names of any perks this invite just unlocked ([] when
 // the share was cancelled / failed). Callers in the skin picker and
 // games panel surface that; the share bar keeps its own status text.
 async function shareThroughMessages(statusEl) {
-    const text = inviteText();
+    // Every invite/share creates a real invites row (queued offline);
+    // the code in the text is what redeem_invite() claims. Unlocks
+    // land when someone accepts, not when the invite is sent — the
+    // returned names are only the offline-proxy fallback's.
+    const invite = await createInvite().catch(() => null);
+    const text = inviteText(invite && invite.code);
     if (navigator.share) {
-        try { await navigator.share({ title: 'Mapper', text }); return recordInviteAction(); }
-        catch (e) { if (e && e.name === 'AbortError') return []; }
+        try {
+            await navigator.share({ title: 'Mapper', text });
+            const newly = recordInviteAction();
+            if (invite && statusEl && !newly.length) {
+                statusEl.textContent = `Invite code ${invite.code}`;
+            }
+            return newly;
+        } catch (e) { if (e && e.name === 'AbortError') return []; }
     }
     try {
         await navigator.clipboard.writeText(text);
@@ -3945,9 +3981,11 @@ document.getElementById('share-save').addEventListener('click', saveShareImage);
 
 document.getElementById('share-send').addEventListener('click', async () => {
     if (!shareState.file) return;
-    const data = { files: [shareState.file], title: 'My Mapper map', text: inviteText() };
-    if (navigator.canShare && navigator.canShare(data)) {
-        try { await navigator.share(data); return; }
+    const probe = { files: [shareState.file], title: 'My Mapper map', text: inviteText() };
+    if (navigator.canShare && navigator.canShare(probe)) {
+        const invite = await createInvite().catch(() => null);
+        const data = { ...probe, text: inviteText(invite && invite.code) };
+        try { await navigator.share(data); recordInviteAction(); return; }
         catch (e) { if (e && e.name === 'AbortError') return; }
     }
     saveShareImage();
@@ -4099,6 +4137,9 @@ function loadMigrated() {
         places: Array.isArray(m.places) ? m.places : [],
         bubbles: Array.isArray(m.bubbles) ? m.bubbles : [],
         done2: !!m.done2,
+        // chunk 3 (invites/skins/games) migrates separately again
+        games: Array.isArray(m.games) ? m.games : [],
+        done3: !!m.done3,
     };
 }
 function saveMigrated(m) { saveLocal('schema2-migrated', m); }
@@ -4125,7 +4166,7 @@ function updateSyncStatus() {
     if (!syncMe()) { setSyncStatus(''); return; }
     const pending = loadSyncQueue().length;
     const mig = loadMigrated();
-    setSyncStatus(pending || !mig.done || !mig.done2 ? 'Sync pending' : '');
+    setSyncStatus(pending || !mig.done || !mig.done2 || !mig.done3 ? 'Sync pending' : '');
 }
 function syncError(error) {
     const e = new Error((error && error.message) || 'Sync failed');
@@ -4153,7 +4194,9 @@ function enqueueSync(op) {
         : op.type === 'mark-read' ? `read:${op.friendId}`
         : op.type === 'sharing-upsert' ? `sharing:${op.friendId}`
         : op.type === 'place-add' ? `place:${op.place.id}`
-        : op.type === 'bubble-upsert' ? `bubble:${op.bubble.id}` : null;
+        : op.type === 'bubble-upsert' ? `bubble:${op.bubble.id}`
+        : op.type === 'skin-update' ? 'skin'
+        : op.type === 'invite-create' ? `invite:${op.invite.id}` : null;
     if (key) q = q.filter(o => o._key !== key);
     if (op.type === 'note-delete') {
         q = q.filter(o => !(o.type === 'note-upsert' && o.note.id === op.noteId));
@@ -4217,6 +4260,12 @@ async function pushSyncOp(op) {
         case 'place-delete': return pushPlaceDelete(op.placeId);
         case 'bubble-upsert': return pushBubble(op.bubble);
         case 'bubble-delete': return pushBubbleDelete(op.bubbleId);
+        case 'skin-update': return pushSkin(op.skin);
+        case 'invite-create': return pushInvite(op.invite);
+        case 'game-session': return pushGameSession(op.session);
+        case 'game-participant': return pushGameParticipant(op);
+        case 'game-participant-delete': return pushGameParticipantDelete(op.sessionId);
+        case 'game-capture': return pushGameCapture(op.capture);
         default: return null;
     }
 }
@@ -4922,7 +4971,8 @@ async function migrateLocalSync2() {
 function profileShape(map, id) {
     const p = map[id];
     if (p) return { id, username: p.username || 'Friend',
-        color: p.color || null, avatar_url: p.avatar_url || null };
+        color: p.color || null, avatar_url: p.avatar_url || null,
+        dot_skin: p.dot_skin || null };
     if (id === syncMe()) return myAuthor();
     return { id, username: 'Friend', color: null, avatar_url: null };
 }
@@ -4982,9 +5032,17 @@ async function fetchRemoteSync() {
     collect(messageRows, ['sender_id', 'recipient_id']);
     collect(reactionRows, ['user_id', 'friend_id']);
     const profiles = {};
-    const profileRows = checkSync(await sb.from('profiles')
-        .select('id, username, color, avatar_url')
-        .in('id', [...profileIds])) || [];
+    let profileRows;
+    try {
+        profileRows = checkSync(await sb.from('profiles')
+            .select('id, username, color, avatar_url, dot_skin')
+            .in('id', [...profileIds])) || [];
+    } catch (e) {
+        if (!isMissingTableError(e)) throw e;
+        profileRows = checkSync(await sb.from('profiles')
+            .select('id, username, color, avatar_url')
+            .in('id', [...profileIds])) || [];
+    }
     for (const p of Array.isArray(profileRows) ? profileRows : []) {
         if (p && p.id) profiles[p.id] = p;
     }
@@ -5432,11 +5490,17 @@ async function initSchema2Sync() {
             await migrateLocalSync();
             if (syncMe() !== me) return;
             await migrateLocalSync2();
+            if (syncMe() !== me) return;
+            await migrateLocalSync3();
             await flushSyncQueue();
         }
         if (syncMe() !== me) return;
         try { await fetchRemoteSync(); }
         catch (e) { console.warn('Sync load failed, keeping saved copy', e); }
+        if (syncMe() !== me) return;
+        await redeemPendingInvite();
+        await fetchPerksSync();
+        await fetchGamesSync();
         updateSyncStatus();
     })();
     try { await _syncInFlight; }
@@ -5449,6 +5513,8 @@ async function refreshSchema2Sync(force) {
     await flushSyncQueue();
     try { await fetchRemoteSync(); }
     catch (e) { console.warn('Sync refresh failed, keeping saved copy', e); }
+    await fetchPerksSync();
+    await fetchGamesSync();
     updateSyncStatus();
 }
 window.addEventListener('online', () => {
@@ -5469,7 +5535,8 @@ async function getFriends() {
             const info = (mine ? f.friend2 : f.friend1) || {};
             return { id: mine ? f.user_id_2 : f.user_id_1,
                 username: info.username || 'Friend',
-                color: info.color || null, avatar_url: info.avatar_url || null };
+                color: info.color || null, avatar_url: info.avatar_url || null,
+                dot_skin: info.dot_skin || null };
         });
         if (currentProfile && currentProfile.id === forUser) {
             _friendsCache = { userId: forUser, list, promise: null };
@@ -6335,6 +6402,9 @@ document.querySelectorAll('.tab-bar-btn').forEach(btn => {
 
 function refreshLocalSurfaces() {
     _friendsCache = { userId: null, list: null, promise: null };
+    _remoteGames = [];
+    _lobbyViewId = null;
+    _seenRemoteGameIds.clear();
     closeNoteEditor();
     closeNoteView();
     closePostComposer();
@@ -6350,14 +6420,16 @@ function refreshLocalSurfaces() {
     else setSyncStatus('');
 }
 
-// ---- dot skins, invite unlocks, games (local-only) ------------------
-// Unlocks are tracked per user in localStorage on this device only.
-// The invite count is a local proxy until invites sync: invite/share
-// actions taken here + friends count. Unlocks, once earned, stay
-// earned (same shape as the perk_unlocks table in schema-v2.sql:
-// perk ids below are the values redeem_invite() grants server-side).
-// Game sessions are stored in the game_sessions / game_participants /
-// game_captures shape so they can sync later without reshaping.
+// ---- dot skins, invites, games (schema-v2 wired) --------------------
+// Server is truth once fetched: perk_unlocks decides unlocks (granted
+// only by redeem_invite()), profiles.dot_skin is the selected skin,
+// invites lists own codes/status, game_* rows carry multiplayer.
+// localStorage stays as cache + offline fallback: before the first
+// successful perk fetch (offline, or schema-v2 not run yet) the old
+// local invite-count proxy still unlocks, and game best scores /
+// finished sessions stay cached. Once server perks are known the
+// proxy never adds unlocks again — a local-only unlock does not
+// become a server perk (RLS: clients cannot insert perk_unlocks).
 const PERKS = [
     { id: 'skin_plain', kind: 'skin', skin: 'plain', name: 'Plain', invites: 0 },
     { id: 'skin_glow', kind: 'skin', skin: 'glow', name: 'Glowing', invites: 1 },
@@ -6368,6 +6440,8 @@ const PERKS = [
     { id: 'game_cover_area', kind: 'game', game: 'cover', name: 'Cover area', invites: 3 },
 ];
 const LOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const SKIN_IDS = PERKS.filter(p => p.kind === 'skin').map(p => p.skin);
+function validSkin(skin) { return SKIN_IDS.includes(skin) ? skin : 'plain'; }
 
 function loadPerks() {
     const raw = loadLocal('perks', null);
@@ -6376,17 +6450,36 @@ function loadPerks() {
         inviteActions: Number.isFinite(state.inviteActions) ? state.inviteActions : 0,
         friendsSeen: Number.isFinite(state.friendsSeen) ? state.friendsSeen : 0,
         unlocked: Array.isArray(state.unlocked) ? state.unlocked.filter(id => typeof id === 'string') : [],
-        skin: typeof state.skin === 'string' ? state.skin : 'plain',
+        skin: validSkin(state.skin),
+        // null until the first successful server fetch; then the
+        // cached server truth (works offline, proxy no longer counts)
+        serverUnlocked: Array.isArray(state.serverUnlocked)
+            ? state.serverUnlocked.filter(id => typeof id === 'string') : null,
+        acceptedInvites: Number.isFinite(state.acceptedInvites)
+            ? state.acceptedInvites : null,
+        invites: Array.isArray(state.invites)
+            ? state.invites.filter(i => i && i.code) : [],
     };
 }
 function savePerks(state) { saveLocal('perks', state); }
+function serverPerksKnown(state = loadPerks()) { return state.serverUnlocked !== null; }
 function inviteCount(state = loadPerks()) {
+    if (serverPerksKnown(state) && state.acceptedInvites !== null) {
+        return state.acceptedInvites;
+    }
     return state.inviteActions + state.friendsSeen;
 }
-// Folds the current proxy count into the stored unlock list (unlocks
-// never regress). Returns { state, unlocked:Set, newly:[perk] }.
+// Server mode: always-on perks + perk_unlocks rows, nothing else.
+// Fallback mode (never fetched): fold the proxy count into the
+// stored unlock list (unlocks never regress). Returns
+// { state, unlocked:Set, newly:[perk] } (newly only in fallback).
 function computeUnlocks() {
     const state = loadPerks();
+    if (serverPerksKnown(state)) {
+        const unlocked = new Set(state.serverUnlocked);
+        for (const perk of PERKS) if (perk.invites === 0) unlocked.add(perk.id);
+        return { state, unlocked, newly: [] };
+    }
     const count = inviteCount(state);
     const unlocked = new Set(state.unlocked);
     const newly = [];
@@ -6411,23 +6504,30 @@ function currentSkin() {
     const perk = PERKS.find(p => p.kind === 'skin' && p.skin === state.skin);
     return (perk && unlocked.has(perk.id)) ? state.skin : 'plain';
 }
+function applySkinToMap() {
+    if (tracker) {
+        tracker.updateMask();
+        if (currentProfile) tracker.setMarkerProfile(currentProfile);
+    }
+}
 function selectSkin(skin) {
     const perk = PERKS.find(p => p.kind === 'skin' && p.skin === skin);
     if (!perk || !isPerkUnlocked(perk.id)) return false;
     const state = loadPerks();
     state.skin = skin;
     savePerks(state);
-    if (tracker) {
-        tracker.updateMask();
-        if (currentProfile) tracker.setMarkerProfile(currentProfile);
-    }
+    if (currentProfile) currentProfile.dot_skin = skin;
+    if (syncMe()) enqueueSync({ type: 'skin-update', skin });
+    applySkinToMap();
     renderSkinPicker();
     return true;
 }
-// One completed invite/share action. Returns newly unlocked perk names.
+// One completed invite/share action. In server mode unlocks wait for
+// acceptance, so this only feeds the offline-proxy fallback.
 function recordInviteAction() {
     if (!localUserId()) return [];
     const state = loadPerks();
+    if (serverPerksKnown(state)) return [];
     state.inviteActions += 1;
     savePerks(state);
     const { newly } = computeUnlocks();
@@ -6435,12 +6535,12 @@ function recordInviteAction() {
     renderGamesPanel();
     return newly.map(p => p.name);
 }
-// Friends count is half the proxy; refresh it whenever the picker or
-// games panel renders (cached by getFriends, rerenders only on change).
+// Friends count is half the proxy; only while server perks are unknown.
 function refreshFriendsCount() {
-    if (!currentProfile) return;
+    if (!currentProfile || serverPerksKnown()) return;
     getFriends().then(friends => {
         const state = loadPerks();
+        if (serverPerksKnown(state)) return;
         if (friends.length > state.friendsSeen) {
             state.friendsSeen = friends.length;
             savePerks(state);
@@ -6450,6 +6550,202 @@ function refreshFriendsCount() {
         }
     }).catch(() => { /* offline: keep the last known count */ });
 }
+
+// ---- invites ---------------------------------------------------------
+function generateInviteCode() {
+    const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(8);
+    if (crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return [...bytes].map(b => alphabet[b % alphabet.length]).join('');
+}
+// Creates the invites row (queued when offline / schema missing, so
+// the shared code still lands) and caches it for the invite list.
+async function createInvite() {
+    const me = syncMe();
+    if (!me) return null;
+    const invite = { id: localId(), code: generateInviteCode(),
+        status: 'pending', createdAt: new Date().toISOString(), synced: false };
+    const state = loadPerks();
+    state.invites = [invite, ...state.invites].slice(0, 50);
+    savePerks(state);
+    enqueueSync({ type: 'invite-create', invite: { id: invite.id, code: invite.code } });
+    renderInvites();
+    return invite;
+}
+async function pushInvite(invite) {
+    const me = syncMe();
+    try {
+        const { error } = await sb.from('invites').upsert(
+            { id: invite.id, inviter_id: me, code: invite.code, status: 'pending' },
+            { onConflict: 'id', ignoreDuplicates: true });
+        if (error) throw syncError(error);
+    } catch (e) {
+        // schema not run yet, or the code collided with someone
+        // else's: keep the cached invite; fetchPerksSync re-queues
+        // unsynced invites once the table answers
+        if (isMissingTableError(e) || e.code === '23505') return;
+        throw e;
+    }
+    const state = loadPerks();
+    const cached = state.invites.find(i => i.id === invite.id);
+    if (cached && !cached.synced) { cached.synced = true; savePerks(state); }
+}
+async function pushSkin(skin) {
+    const me = syncMe();
+    try {
+        checkSync(await sb.from('profiles')
+            .update({ dot_skin: validSkin(skin) }).eq('id', me));
+    } catch (e) {
+        // dot_skin column not there yet: selection stays local and
+        // the fetch-time reconcile uploads it once the column exists
+        if (isMissingTableError(e)) return;
+        throw e;
+    }
+    if (currentProfile && currentProfile.id === me) currentProfile.dot_skin = skin;
+}
+
+let _redeemInFlight = null;
+async function redeemPendingInvite() {
+    const me = syncMe();
+    if (!me) return false;
+    let code = null;
+    try { code = localStorage.getItem('mapper-pending-invite'); } catch (e) {}
+    if (!code) return false;
+    code = code.trim().toUpperCase();
+    const clear = () => {
+        try { localStorage.removeItem('mapper-pending-invite'); } catch (e) {}
+    };
+    // own link: never redeem (the RPC would refuse anyway)
+    if (loadPerks().invites.some(i => i.code === code)) { clear(); return false; }
+    if (_redeemInFlight) return _redeemInFlight;
+    _redeemInFlight = (async () => {
+        let data, error;
+        try {
+            ({ data, error } = await sb.rpc('redeem_invite', { p_code: code }));
+        } catch (e) { error = e; }
+        if (error) {
+            // offline / schema not run: keep the code for next load
+            console.warn('Invite redeem deferred', error.message || error);
+            return false;
+        }
+        clear();
+        if (data) {
+            showFriendToast('Invite accepted');
+            await fetchPerksSync();
+            return true;
+        }
+        showFriendToast('Invite code not valid or already used');
+        return false;
+    })();
+    try { return await _redeemInFlight; }
+    finally { _redeemInFlight = null; }
+}
+
+// Fetch perk_unlocks + own invites + profiles.dot_skin and reconcile.
+// Any failure keeps the cache/fallback exactly as it was.
+let _perksFetchInFlight = null;
+async function fetchPerksSync() {
+    const me = syncMe();
+    if (!me) return false;
+    if (_perksFetchInFlight) return _perksFetchInFlight;
+    _perksFetchInFlight = (async () => {
+        let perkRows, inviteRows, profileRow;
+        try {
+            const [perksRes, invitesRes, profileRes] = await Promise.all([
+                sb.from('perk_unlocks').select('perk').eq('user_id', me),
+                sb.from('invites').select('*').eq('inviter_id', me)
+                    .order('created_at', { ascending: false }).limit(50),
+                sb.from('profiles').select('dot_skin').eq('id', me).single(),
+            ]);
+            perkRows = checkSync(perksRes) || [];
+            inviteRows = checkSync(invitesRes) || [];
+            profileRow = checkSync(profileRes) || {};
+        } catch (e) {
+            console.warn('Perks load failed, keeping saved copy', e);
+            return false;
+        }
+        if (syncMe() !== me) return false;
+        const state = loadPerks();
+        const previous = state.serverUnlocked;
+        state.serverUnlocked = (Array.isArray(perkRows) ? perkRows : [])
+            .map(r => r.perk).filter(p => typeof p === 'string');
+        const serverInvites = (Array.isArray(inviteRows) ? inviteRows : []).map(r => ({
+            id: r.id, code: r.code, status: r.status,
+            createdAt: r.created_at, acceptedAt: r.accepted_at || null,
+            synced: true,
+        }));
+        state.acceptedInvites = serverInvites
+            .filter(i => i.status === 'accepted').length;
+        // local invites the server doesn't have yet stay listed and
+        // re-queue (created offline / before the schema ran)
+        const serverIds = new Set(serverInvites.map(i => i.id));
+        const unsynced = state.invites.filter(i => !serverIds.has(i.id)
+            && i.status === 'pending');
+        state.invites = [...unsynced, ...serverInvites].slice(0, 50);
+
+        // Skin reconcile. A queued local change wins until it pushes.
+        // Otherwise the server wins — except migration: server still
+        // plain + a local non-plain skin whose perk the server has
+        // granted uploads the local choice. A local skin without the
+        // server perk does not upload and reverts to the server value.
+        const pendingSkin = loadSyncQueue().some(o => o.type === 'skin-update');
+        const serverSkin = validSkin(profileRow.dot_skin);
+        const skinBefore = currentSkin();
+        if (!pendingSkin) {
+            const localPerk = PERKS.find(p => p.kind === 'skin' && p.skin === state.skin);
+            if (serverSkin === 'plain' && state.skin !== 'plain' && localPerk
+                    && state.serverUnlocked.includes(localPerk.id)) {
+                enqueueSync({ type: 'skin-update', skin: state.skin });
+            } else {
+                state.skin = serverSkin;
+            }
+        }
+        savePerks(state);
+        if (currentProfile && currentProfile.id === me) {
+            currentProfile.dot_skin = state.skin;
+        }
+        for (const invite of unsynced) {
+            enqueueSync({ type: 'invite-create',
+                invite: { id: invite.id, code: invite.code } });
+        }
+        if (previous !== null) {
+            const gained = PERKS.filter(p => state.serverUnlocked.includes(p.id)
+                && !previous.includes(p.id));
+            if (gained.length) {
+                showFriendToast(`Unlocked: ${gained.map(p => p.name).join(', ')}`);
+            }
+        }
+        renderSkinPicker();
+        renderGamesPanel();
+        if (currentSkin() !== skinBefore) applySkinToMap();
+        return true;
+    })();
+    try { return await _perksFetchInFlight; }
+    finally { _perksFetchInFlight = null; }
+}
+
+function renderInvites() {
+    const invites = loadPerks().invites.slice(0, 5);
+    document.querySelectorAll('.invite-list').forEach(list => {
+        list.innerHTML = '';
+        list.classList.toggle('hidden', !invites.length);
+        for (const invite of invites) {
+            const row = document.createElement('div');
+            row.className = 'invite-list-row';
+            const code = document.createElement('span');
+            code.className = 'invite-list-code';
+            code.textContent = invite.code;
+            const status = document.createElement('span');
+            status.className = 'invite-list-status';
+            status.textContent = invite.status === 'accepted' ? 'Accepted'
+                : invite.status === 'expired' ? 'Expired' : 'Pending';
+            row.append(code, status);
+            list.appendChild(row);
+        }
+    });
+}
+
 async function inviteFromPanel(statusEl) {
     const newly = await shareThroughMessages(statusEl);
     if (newly.length && statusEl) {
@@ -6491,6 +6787,7 @@ function renderSkinPicker() {
         btn.addEventListener('click', () => selectSkin(perk.skin));
         picker.appendChild(btn);
     }
+    renderInvites();
     refreshFriendsCount();
 }
 document.getElementById('skin-invite-btn').addEventListener('click', () =>
@@ -6589,10 +6886,23 @@ function drawSkinCircles(ctx, pts, radius, rgb) {
 }
 
 // ---- games ------------------------------------------------------------
+// Async multiplayer on game_sessions / game_participants /
+// game_captures. Host creates a lobby (friends see it and join),
+// host starts: settings.windowEndsAt is the shared play window and
+// everyone plays on their own GPS within it. Captures/trail points
+// insert as game_captures, scores update game_participants, the
+// leaderboard reads participants back. Solo is a lobby of one.
+// Offline, every write queues in the sync queue in order and the
+// local best scores / finished sessions stay as the cache.
 const CAPTURE_RADIUS_M = 75;
 const CAPTURE_TARGETS = 5;
 const COVER_CIRCLE_M = 100;
 let gameState = null;
+let _remoteGames = []; // lobby/active sessions visible to me, w/ participants
+let _lobbyViewId = null; // session shown in the lobby section
+let _gamesPollTimer = null;
+let _gamesFetchInFlight = null;
+const _seenRemoteGameIds = new Set();
 
 function loadGames() {
     const raw = loadLocal('games', null);
@@ -6604,15 +6914,204 @@ function loadGames() {
             cover: (best.cover && typeof best.cover === 'object') ? best.cover : {},
         },
         sessions: Array.isArray(state.sessions) ? state.sessions : [],
+        lobby: (state.lobby && state.lobby.id) ? state.lobby : null,
     };
 }
 function saveGames(state) { saveLocal('games', state); }
+function gameTypeLabel(gameType) {
+    return gameType === 'cover_area' ? 'Cover area' : 'Capture dots';
+}
+function sessionShape(row, participants, names) {
+    return {
+        id: row.id, hostId: row.host_id,
+        hostName: (names && names[row.host_id]) || 'Friend',
+        gameType: row.game_type, status: row.status,
+        settings: (row.settings && typeof row.settings === 'object') ? row.settings : {},
+        createdAt: row.created_at, startedAt: row.started_at || null,
+        endedAt: row.ended_at || null,
+        participants: (participants || []).map(p => ({
+            userId: p.user_id,
+            username: (names && names[p.user_id])
+                || (p.user_id === syncMe() ? 'You' : 'Friend'),
+            score: Number(p.score) || 0,
+        })),
+    };
+}
+function findGameSession(id) {
+    return _remoteGames.find(g => g.id === id)
+        || (loadGames().lobby && loadGames().lobby.id === id
+            ? loadGames().lobby : null);
+}
+function myParticipant(session) {
+    const me = syncMe();
+    return (session.participants || []).find(p => p.userId === me) || null;
+}
+
+async function pushGameSession(session) {
+    const me = syncMe();
+    try {
+        checkSync(await sb.from('game_sessions').upsert({
+            id: session.id, host_id: me, game_type: session.gameType,
+            status: session.status, settings: session.settings || {},
+            started_at: session.startedAt || null,
+            ended_at: session.endedAt || null,
+        }, { onConflict: 'id' }));
+        return true;
+    } catch (e) {
+        if (isMissingTableError(e)) return false; // local-only until schema runs
+        throw e;
+    }
+}
+async function pushGameParticipant(op) {
+    const me = syncMe();
+    try {
+        checkSync(await sb.from('game_participants').upsert({
+            session_id: op.sessionId, user_id: me, score: op.score || 0,
+        }, { onConflict: 'session_id,user_id' }));
+        return true;
+    } catch (e) {
+        if (isMissingTableError(e)) return false;
+        throw e;
+    }
+}
+async function pushGameParticipantDelete(sessionId) {
+    const me = syncMe();
+    try {
+        checkSync(await sb.from('game_participants').delete()
+            .eq('session_id', sessionId).eq('user_id', me));
+        return true;
+    } catch (e) {
+        if (isMissingTableError(e)) return false;
+        throw e;
+    }
+}
+async function pushGameCapture(capture) {
+    const me = syncMe();
+    try {
+        checkSync(await sb.from('game_captures').upsert({
+            id: capture.id, session_id: capture.sessionId, user_id: me,
+            lat: capture.lat, lng: capture.lng,
+            points: capture.points || 0,
+            metadata: capture.metadata || {},
+            captured_at: capture.ts || new Date().toISOString(),
+        }, { onConflict: 'id', ignoreDuplicates: true }));
+        return true;
+    } catch (e) {
+        if (isMissingTableError(e)) return false;
+        throw e;
+    }
+}
+function queueGameCapture(capture) {
+    if (!gameState || !gameState.sessionId) return;
+    enqueueSync({ type: 'game-capture',
+        capture: { ...capture, sessionId: gameState.sessionId } });
+}
+function queueGameScore(force) {
+    if (!gameState || !gameState.sessionId) return;
+    const now = Date.now();
+    if (!force && gameState.lastScorePush
+            && now - gameState.lastScorePush < 5000) return;
+    gameState.lastScorePush = now;
+    enqueueSync({ type: 'game-participant',
+        sessionId: gameState.sessionId, score: gameState.score });
+}
+
+// Lobby/active sessions RLS lets me see: mine, ones I joined, and
+// friends' lobbies. (Friends' active games I'm not in stay hidden —
+// join during the lobby.) Cached for the offline panel.
+async function fetchGamesSync() {
+    const me = syncMe();
+    if (!me) return false;
+    if (_gamesFetchInFlight) return _gamesFetchInFlight;
+    _gamesFetchInFlight = (async () => {
+        let sessionRows, participantRows, profileRows;
+        try {
+            sessionRows = checkSync(await sb.from('game_sessions').select('*')
+                .in('status', ['lobby', 'active'])
+                .order('created_at', { ascending: false }).limit(50)) || [];
+            const ids = (Array.isArray(sessionRows) ? sessionRows : []).map(r => r.id);
+            participantRows = ids.length ? (checkSync(await sb
+                .from('game_participants').select('*').in('session_id', ids)) || []) : [];
+            const profileIds = new Set([me]);
+            for (const r of Array.isArray(sessionRows) ? sessionRows : []) profileIds.add(r.host_id);
+            for (const r of Array.isArray(participantRows) ? participantRows : []) profileIds.add(r.user_id);
+            profileRows = checkSync(await sb.from('profiles')
+                .select('id, username').in('id', [...profileIds])) || [];
+        } catch (e) {
+            console.warn('Games load failed, keeping saved copy', e);
+            const cached = loadLocal('games-remote', null);
+            if (Array.isArray(cached) && !_remoteGames.length) _remoteGames = cached;
+            return false;
+        }
+        if (syncMe() !== me) return false;
+        const names = {};
+        for (const p of Array.isArray(profileRows) ? profileRows : []) {
+            if (p && p.id) names[p.id] = p.id === me ? 'You' : (p.username || 'Friend');
+        }
+        const bySession = {};
+        for (const row of Array.isArray(participantRows) ? participantRows : []) {
+            (bySession[row.session_id] = bySession[row.session_id] || []).push(row);
+        }
+        _remoteGames = (Array.isArray(sessionRows) ? sessionRows : [])
+            .map(row => sessionShape(row, bySession[row.id], names));
+        saveLocal('games-remote', _remoteGames);
+
+        const remoteIds = new Set(_remoteGames.map(g => g.id));
+        // A lobby I was watching vanished: host cancelled/finished it.
+        if (_lobbyViewId && _seenRemoteGameIds.has(_lobbyViewId)
+                && !remoteIds.has(_lobbyViewId) && !gameState) {
+            _lobbyViewId = null;
+        }
+        // Host finished the game I'm playing: wrap up with my score.
+        if (gameState && gameState.sessionId && !gameState.isHost
+                && _seenRemoteGameIds.has(gameState.sessionId)
+                && !remoteIds.has(gameState.sessionId)) {
+            finishGame();
+            return true;
+        }
+        for (const id of remoteIds) _seenRemoteGameIds.add(id);
+
+        if (gameState && gameState.sessionId) {
+            const live = _remoteGames.find(g => g.id === gameState.sessionId);
+            if (live) gameState.participants = live.participants;
+        }
+        // Joined lobby just went active: start playing in the window.
+        if (_lobbyViewId && !gameState) {
+            const lobby = _remoteGames.find(g => g.id === _lobbyViewId);
+            if (lobby && lobby.status === 'active' && myParticipant(lobby)) {
+                _lobbyViewId = null;
+                beginPlay(lobby);
+                return true;
+            }
+        }
+        renderGamesPanel();
+        return true;
+    })();
+    try { return await _gamesFetchInFlight; }
+    finally { _gamesFetchInFlight = null; }
+}
+function ensureGamesPolling() {
+    if (_gamesPollTimer) return;
+    _gamesPollTimer = setInterval(() => {
+        const panelOpen = !document.getElementById('games-panel')
+            .classList.contains('hidden');
+        if (!currentProfile || (!panelOpen && !gameState && !_lobbyViewId)) {
+            clearInterval(_gamesPollTimer);
+            _gamesPollTimer = null;
+            return;
+        }
+        if (!document.hidden) fetchGamesSync();
+    }, 5000);
+}
 
 function openGamesPanel() {
     if (!currentProfile) { window.openMapperAuth(false); return; }
     closePlacesPanel();
     document.getElementById('games-panel').classList.remove('hidden');
     renderGamesPanel();
+    fetchGamesSync();
+    fetchPerksSync();
+    ensureGamesPolling();
 }
 function closeGamesPanel() {
     const panel = document.getElementById('games-panel');
@@ -6659,17 +7158,210 @@ function renderGamesPanel() {
         if (!btn) continue;
         if (unlocked.has(perk.id)) {
             btn.disabled = false;
-            btn.textContent = 'Start';
+            btn.textContent = 'Host game';
         } else {
             btn.disabled = true;
             btn.innerHTML = `${LOCK_SVG}${perk.invites} invites`;
         }
     }
+    renderInvites();
+    renderGameLobby();
+    renderFriendGames();
     refreshFriendsCount();
 }
 
+function visibleGameSessions() {
+    const sessions = [..._remoteGames];
+    const lobby = loadGames().lobby;
+    if (lobby && !sessions.some(g => g.id === lobby.id)) sessions.unshift(lobby);
+    return sessions;
+}
+function renderFriendGames() {
+    const list = document.getElementById('friend-games-list');
+    const empty = document.getElementById('friend-games-empty');
+    if (!list) return;
+    const me = syncMe();
+    const sessions = visibleGameSessions();
+    list.innerHTML = '';
+    if (empty) empty.classList.toggle('hidden', sessions.length > 0);
+    for (const session of sessions) {
+        const row = document.createElement('div');
+        row.className = 'friend-game-row';
+        row.dataset.sessionId = session.id;
+        const info = document.createElement('span');
+        info.className = 'friend-game-info';
+        const players = (session.participants || []).length;
+        info.textContent = `${gameTypeLabel(session.gameType)} · `
+            + `${session.hostId === me ? 'You' : session.hostName} · `
+            + `${session.status === 'lobby' ? 'Lobby' : 'Playing'} · `
+            + `${players} player${players === 1 ? '' : 's'}`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'friend-game-btn';
+        const mine = !!myParticipant(session) || session.hostId === me;
+        if (gameState && gameState.sessionId === session.id) {
+            btn.textContent = 'Playing';
+            btn.disabled = true;
+        } else if (session.status === 'lobby' && !mine) {
+            btn.textContent = 'Join';
+            btn.addEventListener('click', () => joinGame(session));
+        } else if (session.status === 'active' && mine) {
+            btn.textContent = 'Play';
+            btn.addEventListener('click', () => beginPlay(session));
+        } else {
+            btn.textContent = 'View';
+            btn.addEventListener('click', () => {
+                _lobbyViewId = session.id;
+                renderGamesPanel();
+                ensureGamesPolling();
+            });
+        }
+        row.append(info, btn);
+        list.appendChild(row);
+    }
+}
+function renderGameLobby() {
+    const section = document.getElementById('game-lobby');
+    if (!section) return;
+    const session = _lobbyViewId ? findGameSession(_lobbyViewId) : null;
+    section.classList.toggle('hidden', !session);
+    if (!session) {
+        document.getElementById('game-lobby-players').innerHTML = '';
+        return;
+    }
+    const me = syncMe();
+    const isHost = session.hostId === me;
+    document.getElementById('game-lobby-title').textContent =
+        `${gameTypeLabel(session.gameType)} ${session.status === 'lobby' ? 'lobby' : ''}`.trim();
+    const list = document.getElementById('game-lobby-players');
+    list.innerHTML = '';
+    const suffix = session.gameType === 'cover_area' ? '%' : '';
+    const players = [...(session.participants || [])]
+        .sort((a, b) => b.score - a.score);
+    if (!players.length && isHost) {
+        players.push({ userId: me, username: 'You', score: 0 });
+    }
+    for (const player of players) {
+        const row = document.createElement('div');
+        row.className = 'game-score-row' + (player.userId === me ? ' me' : '');
+        const name = document.createElement('span');
+        name.textContent = player.username
+            + (player.userId === session.hostId ? ' (host)' : '');
+        const score = document.createElement('span');
+        score.textContent = `${player.score}${suffix}`;
+        row.append(name, score);
+        list.appendChild(row);
+    }
+    const startBtn = document.getElementById('game-lobby-start');
+    const cancelBtn = document.getElementById('game-lobby-cancel');
+    const leaveBtn = document.getElementById('game-lobby-leave');
+    const playBtn = document.getElementById('game-lobby-play');
+    const waiting = document.getElementById('game-lobby-waiting');
+    startBtn.classList.toggle('hidden', !(isHost && session.status === 'lobby'));
+    cancelBtn.classList.toggle('hidden', !(isHost && session.status === 'lobby'));
+    leaveBtn.classList.toggle('hidden', isHost || session.status !== 'lobby');
+    playBtn.classList.toggle('hidden', session.status !== 'active' || !!gameState);
+    waiting.classList.toggle('hidden', isHost || session.status !== 'lobby');
+}
+document.getElementById('game-lobby-start').addEventListener('click', () => {
+    const session = _lobbyViewId && findGameSession(_lobbyViewId);
+    if (session) startLobbyGame(session);
+});
+document.getElementById('game-lobby-cancel').addEventListener('click', () => {
+    const session = _lobbyViewId && findGameSession(_lobbyViewId);
+    if (session) cancelLobby(session);
+});
+document.getElementById('game-lobby-leave').addEventListener('click', () => {
+    const session = _lobbyViewId && findGameSession(_lobbyViewId);
+    if (session) leaveLobby(session);
+});
+document.getElementById('game-lobby-play').addEventListener('click', () => {
+    const session = _lobbyViewId && findGameSession(_lobbyViewId);
+    if (session) { _lobbyViewId = null; beginPlay(session); }
+});
+
+// ---- lobby lifecycle ---------------------------------------------------
+function createLobby(gameType, settings) {
+    const me = syncMe();
+    if (!me || !tracker || !tracker.map) return null;
+    const session = {
+        id: localId(), hostId: me, hostName: 'You', gameType,
+        status: 'lobby', settings,
+        createdAt: new Date().toISOString(), startedAt: null, endedAt: null,
+        participants: [{ userId: me, username: 'You', score: 0 }],
+    };
+    enqueueSync({ type: 'game-session', session });
+    enqueueSync({ type: 'game-participant', sessionId: session.id, score: 0 });
+    const games = loadGames();
+    games.lobby = session;
+    saveGames(games);
+    _lobbyViewId = session.id;
+    document.getElementById('game-results').classList.add('hidden');
+    document.getElementById('games-list').classList.remove('hidden');
+    renderGamesPanel();
+    ensureGamesPolling();
+    setTimeout(() => fetchGamesSync(), 900);
+    return session;
+}
+function startLobbyGame(session) {
+    const me = syncMe();
+    if (!me || session.hostId !== me || session.status !== 'lobby') return;
+    const settings = { ...session.settings };
+    if (session.gameType === 'cover_area' && settings.centreChoice === 'me') {
+        const pos = gamePlayerPos();
+        if (pos) settings.centre = { lat: pos.lat, lng: pos.lng };
+    }
+    const minutes = Number(settings.minutes) || 2;
+    settings.windowEndsAt = new Date(Date.now() + minutes * 60000).toISOString();
+    const started = { ...session, status: 'active', settings,
+        startedAt: new Date().toISOString() };
+    enqueueSync({ type: 'game-session', session: started });
+    const games = loadGames();
+    if (games.lobby && games.lobby.id === session.id) games.lobby = null;
+    saveGames(games);
+    _lobbyViewId = null;
+    _remoteGames = _remoteGames.map(g => g.id === session.id ? started : g);
+    beginPlay(started);
+}
+function joinGame(session) {
+    const me = syncMe();
+    if (!me) return;
+    const existing = myParticipant(session);
+    enqueueSync({ type: 'game-participant', sessionId: session.id,
+        score: existing ? existing.score : 0 });
+    if (!existing) {
+        session.participants = [...(session.participants || []),
+            { userId: me, username: 'You', score: 0 }];
+    }
+    _lobbyViewId = session.id;
+    renderGamesPanel();
+    ensureGamesPolling();
+    setTimeout(() => fetchGamesSync(), 900);
+    if (session.status === 'active') { _lobbyViewId = null; beginPlay(session); }
+}
+function leaveLobby(session) {
+    enqueueSync({ type: 'game-participant-delete', sessionId: session.id });
+    _lobbyViewId = null;
+    renderGamesPanel();
+    setTimeout(() => fetchGamesSync(), 900);
+}
+function cancelLobby(session) {
+    enqueueSync({ type: 'game-session',
+        session: { ...session, status: 'cancelled',
+            endedAt: new Date().toISOString() } });
+    const games = loadGames();
+    if (games.lobby && games.lobby.id === session.id) games.lobby = null;
+    saveGames(games);
+    _remoteGames = _remoteGames.filter(g => g.id !== session.id);
+    _lobbyViewId = null;
+    renderGamesPanel();
+}
+
+// ---- playing -------------------------------------------------------------
+// Real GPS only: the player position is the location marker, fed by
+// watchPosition / background fixes (and the hidden Shift+drag debug).
+// There is no tap-to-move; capturing means physically going there.
 function gamePlayerPos() {
-    if (gameState && gameState.tapPos) return gameState.tapPos;
     if (tracker && tracker.currentMarker) return tracker.currentMarker.getLatLng();
     return null;
 }
@@ -6690,19 +7382,21 @@ function gameHudUpdate() {
     const left = Math.max(0, Math.ceil((gameState.endsAt - Date.now()) / 1000));
     document.getElementById('game-hud-time').textContent =
         `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    document.getElementById('game-hud-hint').textContent = !gamePlayerPos()
+        ? 'Waiting for GPS'
+        : gameState.type === 'capture' ? 'Go there to capture' : 'Walk to cover';
 }
 function startGameCommon(state) {
     stopGame();
     gameState = state;
     gameState.layer = L.layerGroup().addTo(tracker.map);
-    gameState.tapPos = null;
-    gameState.playerMarker = null;
     closeGamesPanel();
     document.getElementById('game-results').classList.add('hidden');
     document.getElementById('games-list').classList.remove('hidden');
     document.getElementById('game-hud').classList.remove('hidden');
     gameHudUpdate();
     gameState.tickTimer = setInterval(gameTick, 250);
+    ensureGamesPolling();
 }
 function cleanupGame() {
     if (!gameState) return;
@@ -6721,48 +7415,83 @@ function gameTick() {
     else coverTrailFromPlayer();
     gameHudUpdate();
 }
-// Real GPS movement ends tap-to-move; the marker takes over again.
-function gameOnRealFix() {
-    if (gameState && gameState.tapPos) {
-        gameState.tapPos = null;
-        if (gameState.playerMarker && gameState.layer) {
-            gameState.layer.removeLayer(gameState.playerMarker);
-            gameState.playerMarker = null;
-        }
-    }
-}
 function gameOnPlayerMove() {
     if (!gameState) return;
     if (gameState.type === 'capture') checkCaptures();
     else coverTrailFromPlayer();
     gameHudUpdate();
 }
-// Tap-to-move (game only — never records a visited location, so fake
-// movement can't pollute the real map). Shift+drag and real GPS move
-// the actual marker and feed the same checks.
-function gameTapMove(latlng) {
-    if (!gameState || !tracker || !tracker.map) return;
-    gameState.tapPos = { lat: latlng.lat, lng: latlng.lng };
-    if (!gameState.playerMarker) {
-        const color = /^#[0-9a-f]{6}$/i.test(currentProfile?.color || '')
-            ? currentProfile.color : '#1d6a43';
-        gameState.playerMarker = L.marker([latlng.lat, latlng.lng], {
-            icon: L.divIcon({
-                className: 'game-player-icon',
-                html: `<div class="game-player-dot skin-${currentSkin()}" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face"><span class="skin-preview-dot"></span></span></div>`,
-                iconSize: [42, 42],
-                iconAnchor: [21, 21],
-            }),
-            interactive: false,
-            keyboard: false,
-        }).addTo(gameState.layer);
-    } else {
-        gameState.playerMarker.setLatLng([latlng.lat, latlng.lng]);
+
+function beginPlay(session) {
+    if (!tracker || !tracker.map || !syncMe()) return;
+    const settings = session.settings || {};
+    const minutes = Number(settings.minutes) || 2;
+    const endsAt = Date.parse(settings.windowEndsAt)
+        || (Date.parse(session.startedAt) || Date.now()) + minutes * 60000;
+    if (endsAt <= Date.now()) {
+        // window already over: show the leaderboard instead
+        document.getElementById('games-panel').classList.remove('hidden');
+        renderGameResults({ type: session.gameType === 'cover_area' ? 'cover' : 'capture',
+            score: (myParticipant(session) || {}).score || 0,
+            best: (myParticipant(session) || {}).score || 0,
+            sessionId: session.id, participants: session.participants });
+        document.getElementById('games-list').classList.add('hidden');
+        document.getElementById('game-results').classList.remove('hidden');
+        return;
     }
-    gameOnPlayerMove();
+    const me = syncMe();
+    const mine = myParticipant(session);
+    const base = {
+        sessionId: session.id, hostId: session.hostId,
+        isHost: session.hostId === me,
+        participants: session.participants || [],
+        settings, startedAt: Date.parse(session.startedAt) || Date.now(),
+        endsAt, score: mine ? mine.score : 0, captures: [],
+        lastScorePush: 0,
+    };
+    if (session.gameType === 'cover_area') {
+        const radiusM = Number(settings.radiusM) || 1000;
+        const centre = (settings.centre && Number.isFinite(settings.centre.lat))
+            ? settings.centre : tracker.map.getCenter();
+        startGameCommon({ ...base, type: 'cover', radiusM,
+            centre: { lat: centre.lat, lng: centre.lng },
+            coveredPct: base.score, samples: coverSamples(radiusM),
+            trail: [], canvasRenderer: L.canvas({ padding: 0.5 }) });
+        L.circle([centre.lat, centre.lng], {
+            radius: radiusM, color: '#1d6a43', weight: 2, dashArray: '7 6',
+            fillColor: '#1d6a43', fillOpacity: 0.05, interactive: false,
+        }).addTo(gameState.layer);
+        tracker.map.flyTo([centre.lat, centre.lng],
+            radiusM <= 500 ? 15 : radiusM <= 1000 ? 14 : 13, { duration: 0.45 });
+        rebuildCoverTrail(session.id);
+        coverTrailFromPlayer();
+    } else {
+        startGameCommon({ ...base, type: 'capture', targets: [] });
+        for (let i = 0; i < CAPTURE_TARGETS; i++) spawnCaptureTarget();
+        const pos = gamePlayerPos();
+        if (pos) tracker.map.flyTo([pos.lat, pos.lng],
+            Math.max(tracker.map.getZoom(), 15), { duration: 0.45 });
+    }
+    gameHudUpdate();
+}
+// Rejoining a cover game: rebuild my trail from game_captures.
+async function rebuildCoverTrail(sessionId) {
+    const me = syncMe();
+    try {
+        const rows = checkSync(await sb.from('game_captures').select('*')
+            .eq('session_id', sessionId).eq('user_id', me)
+            .order('captured_at', { ascending: true })) || [];
+        if (!gameState || gameState.sessionId !== sessionId
+                || gameState.type !== 'cover') return;
+        for (const row of Array.isArray(rows) ? rows : []) {
+            addCoverTrailPoint(row.lat, row.lng, false);
+        }
+        gameHudUpdate();
+    } catch (e) { /* offline: trail restarts from here, score kept */ }
 }
 
-// Capture dots
+// Capture dots: targets spawn around each player's own location;
+// capture checks run against the real GPS marker on every fix/tick.
 function spawnCaptureTarget() {
     const pos = gamePlayerPos() || tracker.map.getCenter();
     for (let attempt = 0; attempt < 12; attempt++) {
@@ -6804,34 +7533,23 @@ function checkCaptures() {
             gameState.layer.removeLayer(target.marker);
             gameState.layer.removeLayer(target.circle);
             gameState.score += 1;
-            gameState.captures.push({
-                lat: target.lat, lng: target.lng, points: 1,
-                ts: new Date().toISOString(),
-            });
+            const capture = { id: localId(), lat: target.lat, lng: target.lng,
+                points: 1, ts: new Date().toISOString(),
+                metadata: { kind: 'capture' } };
+            gameState.captures.push(capture);
+            queueGameCapture(capture);
+            queueGameScore(true);
             spawnCaptureTarget();
         }
     }
 }
-function startCaptureGame() {
+function hostCaptureGame() {
     if (!tracker || !tracker.map || !isPerkUnlocked('game_capture_dots')) return;
     const minutes = Number(segmentedValue('capture-time', 'minutes') || 2);
-    const now = Date.now();
-    startGameCommon({
-        type: 'capture',
-        startedAt: now,
-        endsAt: now + minutes * 60000,
-        score: 0,
-        targets: [],
-        captures: [],
-        settings: { minutes, captureRadiusM: CAPTURE_RADIUS_M, targets: CAPTURE_TARGETS },
-    });
-    for (let i = 0; i < CAPTURE_TARGETS; i++) spawnCaptureTarget();
-    const pos = gamePlayerPos();
-    if (pos) tracker.map.flyTo([pos.lat, pos.lng], Math.max(tracker.map.getZoom(), 15),
-        { duration: 0.45 });
-    gameHudUpdate();
+    createLobby('capture_dots',
+        { minutes, captureRadiusM: CAPTURE_RADIUS_M, targets: CAPTURE_TARGETS });
 }
-document.getElementById('capture-start').addEventListener('click', startCaptureGame);
+document.getElementById('capture-start').addEventListener('click', hostCaptureGame);
 
 // Cover area
 function coverSamples(radiusM) {
@@ -6860,83 +7578,77 @@ function computeCoverPercent(samples, trail, coverRadiusM) {
     }
     return (covered / samples.length) * 100;
 }
-function coverTrailFromPlayer() {
-    if (!gameState || gameState.type !== 'cover') return;
-    const pos = gamePlayerPos();
-    if (!pos) return;
+function addCoverTrailPoint(lat, lng, record) {
     const centre = gameState.centre;
     const point = {
-        x: (pos.lng - centre.lng) * 111320 * Math.cos(centre.lat * Math.PI / 180),
-        y: (pos.lat - centre.lat) * 111320,
+        x: (lng - centre.lng) * 111320 * Math.cos(centre.lat * Math.PI / 180),
+        y: (lat - centre.lat) * 111320,
     };
     const last = gameState.trail[gameState.trail.length - 1];
-    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 15) return;
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 15) return false;
     gameState.trail.push(point);
-    gameState.captures.push({
-        lat: pos.lat, lng: pos.lng, points: 0, ts: new Date().toISOString(),
-    });
     if (gameState.trail.length <= 600) {
-        L.circle([pos.lat, pos.lng], {
+        L.circle([lat, lng], {
             radius: COVER_CIRCLE_M,
             stroke: false, fillColor: '#1d6a43', fillOpacity: 0.2,
             interactive: false,
             renderer: gameState.canvasRenderer,
         }).addTo(gameState.layer);
     }
-    gameState.coveredPct = computeCoverPercent(
+    const computed = computeCoverPercent(
         gameState.samples, gameState.trail, COVER_CIRCLE_M);
+    // rebuilding from server captures never lowers a synced score
+    gameState.coveredPct = record ? computed
+        : Math.max(gameState.coveredPct, computed);
     gameState.score = Math.round(gameState.coveredPct * 10) / 10;
+    if (record) {
+        const capture = { id: localId(), lat, lng, points: 0,
+            ts: new Date().toISOString(), metadata: { kind: 'trail' } };
+        gameState.captures.push(capture);
+        queueGameCapture(capture);
+        queueGameScore(false);
+    }
+    return true;
 }
-function startCoverGame() {
+function coverTrailFromPlayer() {
+    if (!gameState || gameState.type !== 'cover') return;
+    const pos = gamePlayerPos();
+    if (!pos) return;
+    addCoverTrailPoint(pos.lat, pos.lng, true);
+}
+function hostCoverGame() {
     if (!tracker || !tracker.map || !isPerkUnlocked('game_cover_area')) return;
     const radiusM = Number(segmentedValue('cover-size', 'radius') || 1000);
     const minutes = Number(segmentedValue('cover-time', 'minutes') || 10);
     const centreChoice = segmentedValue('cover-centre', 'centre') || 'me';
     const pos = gamePlayerPos();
     const centreLatLng = (centreChoice === 'me' && pos) ? pos : tracker.map.getCenter();
-    const centre = { lat: centreLatLng.lat, lng: centreLatLng.lng };
-    const now = Date.now();
-    startGameCommon({
-        type: 'cover',
-        startedAt: now,
-        endsAt: now + minutes * 60000,
-        score: 0,
-        coveredPct: 0,
-        centre,
-        radiusM,
-        samples: coverSamples(radiusM),
-        trail: [],
-        captures: [],
-        canvasRenderer: L.canvas({ padding: 0.5 }),
-        settings: { minutes, radiusM, coverCircleM: COVER_CIRCLE_M, centre },
-    });
-    L.circle([centre.lat, centre.lng], {
-        radius: radiusM,
-        color: '#1d6a43', weight: 2, dashArray: '7 6',
-        fillColor: '#1d6a43', fillOpacity: 0.05,
-        interactive: false,
-    }).addTo(gameState.layer);
-    tracker.map.flyTo([centre.lat, centre.lng],
-        radiusM <= 500 ? 15 : radiusM <= 1000 ? 14 : 13, { duration: 0.45 });
-    coverTrailFromPlayer();
-    gameHudUpdate();
+    createLobby('cover_area', { minutes, radiusM,
+        coverCircleM: COVER_CIRCLE_M, centreChoice,
+        centre: { lat: centreLatLng.lat, lng: centreLatLng.lng } });
 }
-document.getElementById('cover-start').addEventListener('click', startCoverGame);
+document.getElementById('cover-start').addEventListener('click', hostCoverGame);
 
-// Deterministic local sample scores for friends (labelled as such in
-// the UI) until game_participants syncs real ones. Same friend, same
-// game, same day -> same sample.
-function sampleFriendScore(friendId, type) {
-    const seedText = `${friendId}:${type}:${new Date().toISOString().slice(0, 10)}`;
-    let hash = 2166136261;
-    for (let i = 0; i < seedText.length; i++) {
-        hash ^= seedText.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    const unit = ((hash >>> 0) % 10000) / 10000;
-    return type === 'capture'
-        ? 3 + Math.floor(unit * 12)
-        : Math.round((15 + unit * 55) * 10) / 10;
+// Leaderboard from game_participants (fresh fetch, cache fallback).
+async function fetchLeaderboard(sessionId, fallback) {
+    const me = syncMe();
+    try {
+        const rows = checkSync(await sb.from('game_participants').select('*')
+            .eq('session_id', sessionId)) || [];
+        const ids = (Array.isArray(rows) ? rows : []).map(r => r.user_id);
+        const profiles = ids.length ? (checkSync(await sb.from('profiles')
+            .select('id, username').in('id', ids)) || []) : [];
+        const names = {};
+        for (const p of Array.isArray(profiles) ? profiles : []) {
+            if (p && p.id) names[p.id] = p.id === me ? 'You' : (p.username || 'Friend');
+        }
+        const board = (Array.isArray(rows) ? rows : []).map(r => ({
+            userId: r.user_id, username: names[r.user_id] || 'Friend',
+            score: Number(r.score) || 0,
+        }));
+        if (board.length) return board;
+    } catch (e) { /* offline: cached participants below */ }
+    return fallback || [];
 }
 async function renderGameResults(finished) {
     const suffix = finished.type === 'cover' ? '%' : '';
@@ -6946,20 +7658,24 @@ async function renderGameResults(finished) {
         `${finished.score}${suffix}`;
     document.getElementById('game-result-best').textContent =
         `${finished.best}${suffix}`;
-    const list = document.getElementById('game-scores-list');
-    list.innerHTML = '';
-    const rows = [{ name: 'You', score: finished.score, me: true }];
-    const friends = await getFriends().catch(() => []);
-    for (const friend of friends) {
-        rows.push({ name: friend.username,
-            score: sampleFriendScore(friend.id, finished.type), me: false });
+    const me = syncMe();
+    let rows = finished.sessionId
+        ? await fetchLeaderboard(finished.sessionId, finished.participants)
+        : (finished.participants || []);
+    rows = rows.map(r => r.userId === me
+        ? { ...r, username: 'You', score: Math.max(r.score, finished.score) }
+        : r);
+    if (!rows.some(r => r.userId === me)) {
+        rows.push({ userId: me, username: 'You', score: finished.score });
     }
     rows.sort((a, b) => b.score - a.score);
+    const list = document.getElementById('game-scores-list');
+    list.innerHTML = '';
     for (const row of rows) {
         const el = document.createElement('div');
-        el.className = 'game-score-row' + (row.me ? ' me' : '');
+        el.className = 'game-score-row' + (row.userId === me ? ' me' : '');
         const name = document.createElement('span');
-        name.textContent = row.name;
+        name.textContent = row.username;
         const score = document.createElement('span');
         score.textContent = `${row.score}${suffix}`;
         el.append(name, score);
@@ -6971,6 +7687,19 @@ function finishGame() {
     const finished = gameState;
     if (finished.type === 'capture') checkCaptures();
     else coverTrailFromPlayer();
+    queueGameScore(true);
+    // Host ending (or the window expiring on the host) finishes the
+    // session for everyone; a joiner ending only locks in their score.
+    if (finished.isHost && finished.sessionId) {
+        enqueueSync({ type: 'game-session', session: {
+            id: finished.sessionId, hostId: finished.hostId,
+            gameType: finished.type === 'capture' ? 'capture_dots' : 'cover_area',
+            status: 'finished', settings: finished.settings,
+            startedAt: new Date(finished.startedAt).toISOString(),
+            endedAt: new Date().toISOString(),
+        } });
+        _remoteGames = _remoteGames.filter(g => g.id !== finished.sessionId);
+    }
     const games = loadGames();
     let best;
     if (finished.type === 'capture') {
@@ -6981,8 +7710,10 @@ function finishGame() {
         best = Math.max(games.best.cover[key] || 0, finished.score);
         games.best.cover[key] = best;
     }
-    games.sessions.push({
-        id: localId(),
+    // Local cache of the finished session (best-score history and the
+    // migration source if the server writes never landed).
+    const record = {
+        id: finished.sessionId || localId(),
         gameType: finished.type === 'capture' ? 'capture_dots' : 'cover_area',
         status: 'finished',
         settings: finished.settings,
@@ -6990,18 +7721,76 @@ function finishGame() {
         startedAt: new Date(finished.startedAt).toISOString(),
         endedAt: new Date().toISOString(),
         captures: finished.captures,
-    });
-    games.sessions = games.sessions.slice(-50);
+    };
+    games.sessions = [...games.sessions.filter(s => s.id !== record.id), record]
+        .slice(-50);
     saveGames(games);
+    const participants = (finished.participants || []).map(p =>
+        p.userId === syncMe() ? { ...p, score: finished.score } : p);
     cleanupGame();
     document.getElementById('games-panel').classList.remove('hidden');
     document.getElementById('games-list').classList.add('hidden');
     document.getElementById('game-results').classList.remove('hidden');
     renderGamesPanel();
-    renderGameResults({ type: finished.type, score: finished.score, best });
+    renderGameResults({ type: finished.type, score: finished.score, best,
+        sessionId: finished.sessionId, participants });
+    ensureGamesPolling();
 }
 document.getElementById('game-results-close').addEventListener('click', () => {
     document.getElementById('game-results').classList.add('hidden');
     document.getElementById('games-list').classList.remove('hidden');
     renderGamesPanel();
+    fetchGamesSync();
 });
+
+// Chunk 3 migration: finished local-only sessions upload once
+// (session + my participant score + captures, all idempotent by id,
+// so sessions that already synced live re-push harmlessly). Best
+// scores stay as the local cache. Local invite-proxy unlocks cannot
+// migrate — perk_unlocks is RPC-only — so they simply stop counting
+// once server perks load; the selected skin migrates in
+// fetchPerksSync when its perk exists server-side.
+async function migrateLocalSync3() {
+    const me = syncMe();
+    if (!me || loadMigrated().done3) return true;
+    const games = loadGames();
+    let ok = true;
+    let changed = false;
+    for (const session of games.sessions) {
+        if (!isUuid(session.id)) { session.id = localId(); changed = true; }
+        if (loadMigrated().games.includes(session.id)) continue;
+        try {
+            const sessionOk = await pushGameSession({
+                id: session.id, hostId: me,
+                gameType: session.gameType === 'cover_area'
+                    ? 'cover_area' : 'capture_dots',
+                status: 'finished', settings: session.settings || {},
+                startedAt: session.startedAt || null,
+                endedAt: session.endedAt || null,
+            });
+            if (!sessionOk) { ok = false; continue; }
+            const participantOk = await pushGameParticipant(
+                { sessionId: session.id, score: session.score || 0 });
+            if (!participantOk) { ok = false; continue; }
+            let capturesOk = true;
+            for (const capture of session.captures || []) {
+                if (!isUuid(capture.id)) { capture.id = localId(); changed = true; }
+                const captureOk = await pushGameCapture({
+                    ...capture, sessionId: session.id,
+                    metadata: capture.metadata || {},
+                });
+                if (!captureOk) { ok = false; capturesOk = false; break; }
+            }
+            if (sessionOk && participantOk && capturesOk) markMigrated('games', session.id);
+        } catch (e) {
+            if (isPermanentSyncError(e)) {
+                console.warn('Game migration skipping session', e.message);
+                markMigrated('games', session.id);
+            } else ok = false;
+        }
+    }
+    if (changed) saveGames(games);
+    if (ok) { const mig = loadMigrated(); mig.done3 = true; saveMigrated(mig); }
+    updateSyncStatus();
+    return ok;
+}
