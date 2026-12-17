@@ -156,7 +156,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         tracker.setColor(currentProfile?.color || '#ffffff');
 
         updateProfileButton(currentProfile);
-        updateFriendRequestBadge();
+        tracker.renderPlaces();
+        startFriendRequestPolling();
         tracker.startTracking();
         tracker.startBackgroundTracking();
     } else {
@@ -381,6 +382,7 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
         tracker.updateMask();
     }
     currentProfile = null;
+    resetSignedOutUi();
     updateProfileButton(null);
     setMapChrome(false);
     await sb.auth.signOut();
@@ -413,6 +415,7 @@ function openProfileModal() {
     }
 
     if (tracker) tracker.renderPrivacyBubbleList();
+    renderSharingSettings();
 
     const note = document.getElementById('username-note');
     const usernameInput = document.getElementById('profile-username');
@@ -827,6 +830,10 @@ class MapTracker {
         this._bubblesLoadedFor = undefined;
         this.bubbleLayer = null;
         this.editingBubble = null; // draft {id|null, name, lat, lng, radius}
+        this.friendIconLayer = null;
+        this.placeLayer = null;
+        this.placeMode = null; // 'favourites' | 'wantToGo' while tap-to-add is armed
+        this._mapPlaceLatLng = null;
         this._draftCircle = null;
         this._draftMarker = null;
         this.loadPrivacyBubbles();
@@ -880,11 +887,41 @@ class MapTracker {
             this.updateMask();
             this.bubbleLayer = L.layerGroup().addTo(this.map);
             this.renderPrivacyBubbles();
+            this.placeLayer = L.layerGroup().addTo(this.map);
+            this.friendIconLayer = L.layerGroup().addTo(this.map);
+            this.renderPlaces();
+            this.renderFriendIcons();
             this.map.on('click', (e) => {
-                if (!this.editingBubble) return;
-                this.editingBubble.lat = e.latlng.lat;
-                this.editingBubble.lng = e.latlng.lng;
-                this.updateBubbleDraft();
+                hideMapPlaceMenu();
+                if (this.editingBubble) {
+                    this.editingBubble.lat = e.latlng.lat;
+                    this.editingBubble.lng = e.latlng.lng;
+                    this.updateBubbleDraft();
+                    return;
+                }
+                if (this.placeMode && this.userId) {
+                    const kind = this.placeMode;
+                    this.setPlaceMode(null);
+                    this.addPlace(kind, formatCoords(e.latlng.lat, e.latlng.lng),
+                        e.latlng.lat, e.latlng.lng);
+                    openPlacesPanel();
+                    return;
+                }
+                if (document.body.classList.contains('share-mode')) return;
+                const slider = document.getElementById('show-friends-slider');
+                if (slider && slider.checked) {
+                    const hit = this.findFriendDotAt(e.containerPoint);
+                    if (hit) { openDotCard(hit); return; }
+                }
+                closeDotCard();
+            });
+            // Long-press / right-click: add a place at that spot.
+            this.map.on('contextmenu', (e) => {
+                if (!this.userId || this.editingBubble ||
+                    document.body.classList.contains('share-mode')) return;
+                if (e.originalEvent) e.originalEvent.preventDefault();
+                this._mapPlaceLatLng = e.latlng;
+                showMapPlaceMenu(e.originalEvent);
             });
             // During pans, translate the oversized fog/bubble canvas with the
             // map instead of repainting it every frame; redraw once at rest
@@ -1231,6 +1268,7 @@ class MapTracker {
 
         const people = [];
         for (const friendId in this.friendsLocations) {
+            if (!getSharingSetting(friendId, 'circles')) continue;
             const friend = this.friendsLocations[friendId];
             people.push({ color: friend.color, ...visiblePoints(friend.locations) });
         }
@@ -1622,7 +1660,7 @@ class MapTracker {
         if (!this.userId) return;
         
         // list friends
-        const { data: friendsData, error: friendsError } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color), friend2:user_id_2(username, color)').or(`user_id_1.eq.${this.userId},user_id_2.eq.${this.userId}`);
+        const { data: friendsData, error: friendsError } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${this.userId},user_id_2.eq.${this.userId}`);
         
         if (friendsError) {
             console.error('Error loading friends:', friendsError);
@@ -1630,6 +1668,9 @@ class MapTracker {
         }
 
         if (!friendsData || friendsData.length === 0) {
+            this.friendsLocations = {};
+            this.renderFriendIcons();
+            this.updateMask();
             return;
         }
         
@@ -1663,6 +1704,7 @@ class MapTracker {
                 loaded[friendId] = {
                     color: friendInfo?.color || '#ffffff',
                     username: friendInfo?.username || 'Friend',
+                    avatar_url: friendInfo?.avatar_url || null,
                     locations: allLocations.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
                 };
             }
@@ -1672,12 +1714,264 @@ class MapTracker {
         const slider = document.getElementById('show-friends-slider');
         if ((slider && !slider.checked) || !this.userId) return;
         this.friendsLocations = loaded;
+        this.renderFriendIcons();
         this.updateMask();
     }
 
     clearFriendsLocations() {
         this.friendsLocations = {};
+        this.renderFriendIcons();
+        closeDotCard();
         this.updateMask();
+    }
+
+    // ---- friend current-location icons --------------------------------
+    // Each friend's profile picture (or initial) at their latest visited
+    // location, while Show friends is on.
+    renderFriendIcons() {
+        if (!this.map || !this.friendIconLayer) return;
+        this.friendIconLayer.clearLayers();
+        const slider = document.getElementById('show-friends-slider');
+        if (!this.userId || (slider && !slider.checked)) return;
+        for (const friendId in this.friendsLocations) {
+            if (!getSharingSetting(friendId, 'currentLocation')) continue;
+            const friend = this.friendsLocations[friendId];
+            if (!friend.locations.length) continue;
+            let latest = friend.locations[0];
+            for (const loc of friend.locations) {
+                if ((Date.parse(loc.ts) || 0) >= (Date.parse(latest.ts) || 0)) latest = loc;
+            }
+            const ll = latest.latlng || latest;
+            const color = /^#[0-9a-f]{6}$/i.test(friend.color || '') ? friend.color : '#1d6a43';
+            let inner;
+            if (friend.avatar_url) {
+                inner = `<img src="${String(friend.avatar_url).replace(/"/g, '%22')}" alt="" draggable="false" />`;
+            } else {
+                inner = `<span>${escapeHtml((friend.username || '?').trim().charAt(0).toUpperCase() || '?')}</span>`;
+            }
+            const marker = L.marker([ll.lat, ll.lng], {
+                icon: L.divIcon({
+                    className: 'friend-location-icon',
+                    html: `<div class="friend-location-face" style="--friend-color:${color};background:${color};color:${getContrastColor(color)}">${inner}</div>`,
+                    iconSize: [38, 38], iconAnchor: [19, 19],
+                }),
+                keyboard: false,
+                title: friend.username || 'Friend',
+                zIndexOffset: 500,
+            }).addTo(this.friendIconLayer);
+            marker.on('click', () => openDotCard({
+                friendId, username: friend.username, color: friend.color,
+                avatar_url: friend.avatar_url, lat: ll.lat, lng: ll.lng, ts: latest.ts,
+            }));
+        }
+    }
+
+    // Nearest friend circle centre to a container point, for tap-to-react.
+    findFriendDotAt(point) {
+        if (!this.map || !point) return null;
+        const center = this.map.getCenter();
+        const pixelRadius = Math.abs(
+            this.map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
+            this.map.latLngToContainerPoint(center).y);
+        const threshold = Math.max(24, Math.min(pixelRadius, 90));
+        const scale = Math.pow(2, this.map.getZoom());
+        const ref = this.map.project(this.map.containerPointToLatLng(L.point(0, 0)), 0);
+        const baseX = -ref.x * scale, baseY = -ref.y * scale;
+        let best = null, bestDist = threshold;
+        for (const friendId in this.friendsLocations) {
+            if (!getSharingSetting(friendId, 'circles')) continue;
+            const friend = this.friendsLocations[friendId];
+            for (const loc of friend.locations) {
+                this.projected0(loc);
+                const dx = loc._px0 * scale + baseX - point.x;
+                if (dx > bestDist || dx < -bestDist) continue;
+                const dy = loc._py0 * scale + baseY - point.y;
+                if (dy > bestDist || dy < -bestDist) continue;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist <= bestDist) {
+                    const ll = loc.latlng || loc;
+                    bestDist = dist;
+                    best = { friendId, username: friend.username, color: friend.color,
+                        avatar_url: friend.avatar_url, lat: ll.lat, lng: ll.lng, ts: loc.ts };
+                }
+            }
+        }
+        return best;
+    }
+
+    // ---- favourite / want-to-go places --------------------------------
+    // Per user in localStorage (no schema change; this device only).
+    placesStorageKey() { return `mapper-places:${this.userId}`; }
+
+    loadPlaces() {
+        const empty = { favourites: [], wantToGo: [] };
+        if (!this.userId) return empty;
+        try {
+            const raw = JSON.parse(localStorage.getItem(this.placesStorageKey()) || 'null');
+            if (!raw) return empty;
+            const clean = (list) => (Array.isArray(list) ? list : [])
+                .filter(pl => pl && Number.isFinite(pl.lat) && Number.isFinite(pl.lng))
+                .map(pl => ({ id: String(pl.id || Math.random().toString(36).slice(2)),
+                    name: typeof pl.name === 'string' && pl.name ? pl.name.slice(0, 120)
+                        : formatCoords(pl.lat, pl.lng),
+                    lat: pl.lat, lng: pl.lng }));
+            return { favourites: clean(raw.favourites), wantToGo: clean(raw.wantToGo) };
+        } catch (e) { return empty; }
+    }
+
+    savePlaces(places) {
+        if (!this.userId) return;
+        try { localStorage.setItem(this.placesStorageKey(), JSON.stringify(places)); }
+        catch (e) { /* storage unavailable */ }
+    }
+
+    addPlace(kind, name, lat, lng) {
+        if (!this.userId) return null;
+        const places = this.loadPlaces();
+        const existing = places[kind].find(pl =>
+            MapTracker.distanceMeters(lat, lng, pl.lat, pl.lng) <= 25);
+        if (existing) return existing;
+        const place = { id: (crypto.randomUUID ? crypto.randomUUID()
+                : Math.random().toString(36).slice(2)),
+            name: (name || formatCoords(lat, lng)).slice(0, 120), lat, lng };
+        places[kind].push(place);
+        this.savePlaces(places);
+        this.renderPlaces();
+        return place;
+    }
+
+    removePlace(kind, id) {
+        const places = this.loadPlaces();
+        places[kind] = places[kind].filter(pl => pl.id !== id);
+        this.savePlaces(places);
+        this.renderPlaces();
+    }
+
+    setPlaceMode(kind) {
+        this.placeMode = kind;
+        const banner = document.getElementById('place-mode-banner');
+        const label = document.getElementById('place-mode-label');
+        if (banner) banner.classList.toggle('hidden', !kind);
+        if (label && kind) {
+            label.textContent = kind === 'favourites'
+                ? 'Tap map to add favourite' : 'Tap map to add want-to-go';
+        }
+    }
+
+    renderPlaces() {
+        this.renderPlacesList();
+        if (!this.map || !this.placeLayer) return;
+        this.placeLayer.clearLayers();
+        if (!this.userId) return;
+        const places = this.loadPlaces();
+        const star = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 3.9 1.1 5.6-5.1-2.8-5.1 2.8 1.1-5.6L3.8 9.5l5.7-.7L12 3.6z"/></svg>';
+        const pin = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
+        const addMarkers = (list, kind, cls, glyph) => {
+            for (const place of list) {
+                const marker = L.marker([place.lat, place.lng], {
+                    icon: L.divIcon({
+                        className: 'place-marker-icon',
+                        html: `<div class="place-marker ${cls}">${glyph}</div>`,
+                        iconSize: [34, 34], iconAnchor: [17, 17],
+                    }),
+                    keyboard: false, title: place.name,
+                }).addTo(this.placeLayer);
+                marker.bindTooltip(place.name, { direction: 'top', offset: [0, -18] });
+                marker.on('click', () => openPlacesPanel());
+            }
+        };
+        addMarkers(places.favourites, 'favourites', 'favourite', star);
+        addMarkers(places.wantToGo, 'wantToGo', 'want-to-go', pin);
+    }
+
+    renderPlacesList() {
+        const places = this.loadPlaces();
+        const render = (list, kind, listId, emptyId, cls, glyph) => {
+            const el = document.getElementById(listId);
+            const empty = document.getElementById(emptyId);
+            if (!el) return;
+            el.innerHTML = '';
+            for (const place of list) {
+                const item = document.createElement('div');
+                item.className = 'place-item';
+                const icon = document.createElement('span');
+                icon.className = `place-item-icon ${cls}`;
+                icon.textContent = glyph;
+                icon.setAttribute('aria-hidden', 'true');
+                const name = document.createElement('button');
+                name.type = 'button';
+                name.className = 'place-item-name';
+                name.textContent = place.name;
+                name.addEventListener('click', () => {
+                    closePlacesPanel();
+                    if (this.map) this.map.flyTo([place.lat, place.lng],
+                        Math.max(this.map.getZoom(), 13), { duration: 0.6 });
+                });
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'place-remove';
+                remove.textContent = 'Remove';
+                remove.addEventListener('click', () => this.removePlace(kind, place.id));
+                item.append(icon, name, remove);
+                el.appendChild(item);
+            }
+            if (empty) empty.style.display = list.length ? 'none' : '';
+        };
+        render(places.favourites, 'favourites', 'favourites-list', 'favourites-empty', 'favourite', '★');
+        render(places.wantToGo, 'wantToGo', 'want-to-go-list', 'want-to-go-empty', 'want-to-go', '⚑');
+    }
+
+    // Add a visited circle by hand (place search / long-press). Same
+    // visited_locations insert as GPS tracking; privacy bubbles still win.
+    addManualVisited(lat, lng) {
+        if (!this.userId) return false;
+        if (this.isInPrivacyBubble(lat, lng)) return false;
+        this.visitedLocations.push({ latlng: L.latLng(lat, lng), ts: new Date().toISOString() });
+        this.updateMask();
+        this.saveLocationToDB(lat, lng);
+        return true;
+    }
+
+    // ---- dot reactions --------------------------------------------------
+    // Local-only for now (localStorage per user). Every change is built as
+    // an action object and dispatched as 'mapper:dot-reaction', so chat
+    // sync later can send the same action instead of reworking the UI.
+    reactionsStorageKey() { return `mapper-dot-reactions:${this.userId}`; }
+
+    loadDotReactions() {
+        if (!this.userId) return {};
+        try {
+            const raw = JSON.parse(localStorage.getItem(this.reactionsStorageKey()) || '{}');
+            return raw && typeof raw === 'object' ? raw : {};
+        } catch (e) { return {}; }
+    }
+
+    dotReactionKey(dot) {
+        return `${dot.friendId}|${Number(dot.lat).toFixed(5)},${Number(dot.lng).toFixed(5)}|${dot.ts || ''}`;
+    }
+
+    getDotReaction(dot) {
+        return this.loadDotReactions()[this.dotReactionKey(dot)] || { like: false, reaction: null };
+    }
+
+    toggleDotReaction(dot, reaction) {
+        const all = this.loadDotReactions();
+        const key = this.dotReactionKey(dot);
+        const state = all[key] || { like: false, reaction: null };
+        if (reaction === 'like') state.like = !state.like;
+        else state.reaction = state.reaction === reaction ? null : reaction;
+        if (!state.like && !state.reaction) delete all[key];
+        else all[key] = state;
+        if (this.userId) {
+            try { localStorage.setItem(this.reactionsStorageKey(), JSON.stringify(all)); }
+            catch (e) { /* storage unavailable */ }
+        }
+        const action = { type: 'dot-reaction', friendId: dot.friendId,
+            username: dot.username || null, lat: dot.lat, lng: dot.lng, ts: dot.ts || null,
+            reaction, active: reaction === 'like' ? state.like : state.reaction === reaction,
+            state: { ...state } };
+        window.dispatchEvent(new CustomEvent('mapper:dot-reaction', { detail: action }));
+        return action;
     }
 
     async saveLocationToDB(lat, lng) {
@@ -2020,6 +2314,409 @@ class MapTracker {
     }
 }
 
+// ---- places, reactions, sharing, toast, confirm ---------------------
+function escapeHtml(text) {
+    return String(text ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+}
+
+function formatCoords(lat, lng) {
+    return `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+}
+
+function formatDotDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (isNaN(d)) return '';
+    return d.toLocaleString(undefined, {
+        month: 'short', day: 'numeric', year: 'numeric',
+        hour: 'numeric', minute: '2-digit',
+    });
+}
+
+// Per-friend sharing settings, per user in localStorage (no schema
+// change). Client-side enforcement now: current-location icon and
+// circles visibility on this device, circles in the share photo, and
+// whether privacy bubbles are drawn into the share photo. True
+// per-friend enforcement needs the SQL round.
+let _sharingCache = { key: null, value: {} };
+function sharingStorageKey() {
+    const id = (currentProfile && currentProfile.id) || (tracker && tracker.userId);
+    return id ? `mapper-sharing:${id}` : null;
+}
+function loadSharingSettings() {
+    const key = sharingStorageKey();
+    if (!key) return {};
+    if (_sharingCache.key === key) return _sharingCache.value;
+    let value = {};
+    try {
+        const raw = JSON.parse(localStorage.getItem(key) || '{}');
+        if (raw && typeof raw === 'object') value = raw;
+    } catch (e) { /* storage unavailable */ }
+    _sharingCache = { key, value };
+    return value;
+}
+function getSharingSetting(friendId, setting) {
+    const defaults = { currentLocation: true, circles: true, privacyBubbles: false };
+    const stored = loadSharingSettings()[friendId];
+    if (stored && typeof stored[setting] === 'boolean') return stored[setting];
+    return defaults[setting];
+}
+function setSharingSetting(friendId, setting, value) {
+    const key = sharingStorageKey();
+    if (!key) return;
+    const all = { ...loadSharingSettings() };
+    all[friendId] = { ...(all[friendId] || {}), [setting]: !!value };
+    _sharingCache = { key, value: all };
+    try { localStorage.setItem(key, JSON.stringify(all)); }
+    catch (e) { /* storage unavailable */ }
+    if (tracker) {
+        tracker.renderFriendIcons();
+        tracker.updateMask();
+    }
+}
+function includePrivacyBubblesInShare() {
+    return Object.values(loadSharingSettings())
+        .some(s => s && s.privacyBubbles === true);
+}
+
+function fillAvatar(el, user) {
+    const color = /^#[0-9a-f]{6}$/i.test(user?.color || '') ? user.color : '#9ed3af';
+    el.style.background = color;
+    el.style.color = getContrastColor(color);
+    el.innerHTML = '';
+    if (user?.avatar_url) {
+        const img = document.createElement('img');
+        img.src = user.avatar_url;
+        img.alt = '';
+        el.appendChild(img);
+    } else {
+        el.textContent = (user?.username || '?').trim().charAt(0).toUpperCase() || '?';
+    }
+}
+
+async function renderSharingSettings() {
+    const list = document.getElementById('sharing-list');
+    const empty = document.getElementById('sharing-empty');
+    if (!list || !currentProfile) return;
+    const forUser = currentProfile.id;
+    const friendships = await loadFriends(forUser);
+    if (!currentProfile || currentProfile.id !== forUser) return;
+    list.innerHTML = '';
+    const toggles = [
+        ['currentLocation', 'Show current location'],
+        ['circles', 'Show circles'],
+        ['privacyBubbles', 'Include privacy bubbles'],
+    ];
+    for (const friendship of friendships) {
+        const friendId = friendship.user_id_1 === forUser
+            ? friendship.user_id_2 : friendship.user_id_1;
+        const friend = (friendship.user_id_1 === forUser
+            ? friendship.friend2 : friendship.friend1) || {};
+        const card = document.createElement('div');
+        card.className = 'sharing-friend';
+        const head = document.createElement('div');
+        head.className = 'sharing-friend-head';
+        const avatar = document.createElement('span');
+        avatar.className = 'sharing-avatar';
+        fillAvatar(avatar, friend);
+        const name = document.createElement('span');
+        name.className = 'sharing-friend-name';
+        name.textContent = friend.username || 'Friend';
+        head.append(avatar, name);
+        card.appendChild(head);
+        for (const [setting, label] of toggles) {
+            const row = document.createElement('div');
+            row.className = 'slider-btn sharing-toggle';
+            row.dataset.friendId = friendId;
+            row.dataset.setting = setting;
+            const labelEl = document.createElement('span');
+            labelEl.className = 'slider-label';
+            labelEl.textContent = label;
+            const switchEl = document.createElement('span');
+            switchEl.className = 'slider-switch';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.checked = getSharingSetting(friendId, setting);
+            input.setAttribute('aria-label', `${label} — ${friend.username || 'friend'}`);
+            const round = document.createElement('span');
+            round.className = 'slider-round';
+            switchEl.append(input, round);
+            row.append(labelEl, switchEl);
+            row.addEventListener('click', (e) => {
+                if (e.target !== input) input.checked = !input.checked;
+                setSharingSetting(friendId, setting, input.checked);
+            });
+            card.appendChild(row);
+        }
+        list.appendChild(card);
+    }
+    if (empty) empty.style.display = friendships.length ? 'none' : '';
+}
+
+// dot card (friend circle tap: name, date, like + reactions)
+let _openDot = null;
+function openDotCard(dot) {
+    if (!dot || !tracker) return;
+    _openDot = dot;
+    document.getElementById('dot-card-name').textContent = dot.username || 'Friend';
+    document.getElementById('dot-card-date').textContent = formatDotDate(dot.ts);
+    fillAvatar(document.getElementById('dot-card-avatar'), dot);
+    renderDotReactions();
+    document.getElementById('dot-card').classList.remove('hidden');
+}
+function closeDotCard() {
+    _openDot = null;
+    const card = document.getElementById('dot-card');
+    if (card) card.classList.add('hidden');
+}
+function renderDotReactions() {
+    if (!_openDot || !tracker) return;
+    const state = tracker.getDotReaction(_openDot);
+    document.querySelectorAll('.dot-reaction').forEach(btn => {
+        const reaction = btn.dataset.reaction;
+        const active = reaction === 'like' ? state.like : state.reaction === reaction;
+        btn.classList.toggle('active', !!active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.querySelector('.dot-reaction-count').textContent = active ? '1' : '';
+    });
+}
+document.querySelectorAll('.dot-reaction').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (!_openDot || !tracker) return;
+        tracker.toggleDotReaction(_openDot, btn.dataset.reaction);
+        renderDotReactions();
+    });
+});
+document.getElementById('dot-card-close').addEventListener('click', closeDotCard);
+
+// place search (Nominatim: debounced, one request at a time, >=1s apart)
+let _placeSearchTimer = null;
+let _placeSearchAbort = null;
+let _lastPlaceSearchAt = 0;
+function openPlaceSearch() {
+    if (!currentProfile) { window.openMapperAuth(false); return; }
+    closePlacesPanel();
+    document.getElementById('place-search').classList.remove('hidden');
+    document.getElementById('place-search-input').focus();
+}
+function closePlaceSearch() {
+    document.getElementById('place-search').classList.add('hidden');
+    if (_placeSearchAbort) _placeSearchAbort.abort();
+    clearTimeout(_placeSearchTimer);
+}
+document.getElementById('place-search-btn').addEventListener('click', openPlaceSearch);
+document.getElementById('place-search-close').addEventListener('click', closePlaceSearch);
+document.getElementById('place-search-input').addEventListener('input', (e) => {
+    clearTimeout(_placeSearchTimer);
+    const query = e.target.value.trim();
+    if (query.length < 3) {
+        document.getElementById('place-search-results').innerHTML = '';
+        document.getElementById('place-search-status').textContent = '';
+        return;
+    }
+    _placeSearchTimer = setTimeout(() => searchPlaces(query), 600);
+});
+async function searchPlaces(query) {
+    const status = document.getElementById('place-search-status');
+    const resultsEl = document.getElementById('place-search-results');
+    const wait = 1000 - (Date.now() - _lastPlaceSearchAt);
+    if (wait > 0) {
+        _placeSearchTimer = setTimeout(() => searchPlaces(query), wait);
+        return;
+    }
+    if (_placeSearchAbort) _placeSearchAbort.abort();
+    _placeSearchAbort = new AbortController();
+    _lastPlaceSearchAt = Date.now();
+    status.textContent = 'Searching…';
+    try {
+        const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' +
+            encodeURIComponent(query);
+        const res = await fetch(url, {
+            headers: { 'Accept': 'application/json' },
+            signal: _placeSearchAbort.signal,
+        });
+        if (!res.ok) throw new Error('search failed');
+        const data = await res.json();
+        resultsEl.innerHTML = '';
+        const results = (Array.isArray(data) ? data : [])
+            .map(r => ({ name: String(r.display_name || '').split(',').slice(0, 3).join(',').trim(),
+                lat: parseFloat(r.lat), lng: parseFloat(r.lon) }))
+            .filter(r => r.name && Number.isFinite(r.lat) && Number.isFinite(r.lng));
+        if (!results.length) {
+            status.textContent = 'No places found';
+            return;
+        }
+        status.textContent = '';
+        for (const result of results) {
+            const row = document.createElement('div');
+            row.className = 'place-result';
+            row.setAttribute('role', 'button');
+            row.tabIndex = 0;
+            row.title = 'Add visited';
+            const name = document.createElement('span');
+            name.className = 'place-result-name';
+            name.textContent = result.name;
+            const actions = document.createElement('span');
+            actions.className = 'place-result-actions';
+            const favBtn = document.createElement('button');
+            favBtn.type = 'button';
+            favBtn.className = 'place-fav-btn';
+            favBtn.textContent = '★';
+            favBtn.title = 'Favourite';
+            favBtn.setAttribute('aria-label', `Favourite ${result.name}`);
+            favBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (tracker) tracker.addPlace('favourites', result.name, result.lat, result.lng);
+                status.textContent = `Saved to Favourites: ${result.name}`;
+            });
+            const wantBtn = document.createElement('button');
+            wantBtn.type = 'button';
+            wantBtn.className = 'place-want-btn';
+            wantBtn.innerHTML = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
+            wantBtn.title = 'Want to go';
+            wantBtn.setAttribute('aria-label', `Want to go: ${result.name}`);
+            wantBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (tracker) tracker.addPlace('wantToGo', result.name, result.lat, result.lng);
+                status.textContent = `Saved to Want to go: ${result.name}`;
+            });
+            actions.append(favBtn, wantBtn);
+            row.append(name, actions);
+            const addVisited = () => {
+                if (!tracker) return;
+                if (tracker.addManualVisited(result.lat, result.lng)) {
+                    status.textContent = `Added visited: ${result.name}`;
+                    if (tracker.map) tracker.map.flyTo([result.lat, result.lng],
+                        Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
+                } else {
+                    status.textContent = 'Inside a privacy bubble';
+                }
+            };
+            row.addEventListener('click', addVisited);
+            row.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); addVisited(); }
+            });
+            resultsEl.appendChild(row);
+        }
+    } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        status.textContent = 'Search failed';
+    }
+}
+
+// places panel + tap-to-add + long-press menu
+function openPlacesPanel() {
+    if (!currentProfile) { window.openMapperAuth(false); return; }
+    closePlaceSearch();
+    if (tracker) tracker.renderPlacesList();
+    document.getElementById('places-panel').classList.remove('hidden');
+}
+function closePlacesPanel() {
+    document.getElementById('places-panel').classList.add('hidden');
+}
+document.getElementById('places-btn').addEventListener('click', openPlacesPanel);
+document.getElementById('places-close').addEventListener('click', closePlacesPanel);
+document.getElementById('add-favourite-on-map').addEventListener('click', () => {
+    closePlacesPanel();
+    if (tracker) tracker.setPlaceMode('favourites');
+});
+document.getElementById('add-want-to-go-on-map').addEventListener('click', () => {
+    closePlacesPanel();
+    if (tracker) tracker.setPlaceMode('wantToGo');
+});
+document.getElementById('place-mode-cancel').addEventListener('click', () => {
+    if (tracker) tracker.setPlaceMode(null);
+});
+function showMapPlaceMenu(originalEvent) {
+    const menu = document.getElementById('map-place-menu');
+    menu.classList.remove('hidden');
+    const x = originalEvent ? originalEvent.clientX : window.innerWidth / 2;
+    const y = originalEvent ? originalEvent.clientY : window.innerHeight / 2;
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - 204))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - 196))}px`;
+}
+function hideMapPlaceMenu() {
+    const menu = document.getElementById('map-place-menu');
+    if (menu) menu.classList.add('hidden');
+    if (tracker) tracker._mapPlaceLatLng = null;
+}
+function mapPlaceAction(kind) {
+    const ll = tracker && tracker._mapPlaceLatLng;
+    hideMapPlaceMenu();
+    if (!ll || !tracker) return;
+    if (kind === 'visited') {
+        tracker.addManualVisited(ll.lat, ll.lng);
+    } else {
+        tracker.addPlace(kind, formatCoords(ll.lat, ll.lng), ll.lat, ll.lng);
+        openPlacesPanel();
+    }
+}
+document.getElementById('map-place-visited').addEventListener('click', () => mapPlaceAction('visited'));
+document.getElementById('map-place-favourite').addEventListener('click', () => mapPlaceAction('favourites'));
+document.getElementById('map-place-want').addEventListener('click', () => mapPlaceAction('wantToGo'));
+document.getElementById('map-place-cancel').addEventListener('click', hideMapPlaceMenu);
+
+// confirmation dialog (promise-based, replaces native confirm)
+let _confirmResolve = null;
+function confirmDialog({ title, message, confirmLabel = 'Remove' }) {
+    return new Promise(resolve => {
+        _confirmResolve = resolve;
+        document.getElementById('confirm-title').textContent = title;
+        document.getElementById('confirm-message').textContent = message;
+        document.getElementById('confirm-ok').textContent = confirmLabel;
+        document.getElementById('confirm-dialog').classList.remove('hidden');
+        document.getElementById('confirm-cancel').focus();
+    });
+}
+function settleConfirm(value) {
+    document.getElementById('confirm-dialog').classList.add('hidden');
+    if (_confirmResolve) { _confirmResolve(value); _confirmResolve = null; }
+}
+document.getElementById('confirm-cancel').addEventListener('click', () => settleConfirm(false));
+document.getElementById('confirm-ok').addEventListener('click', () => settleConfirm(true));
+document.getElementById('confirm-dialog').addEventListener('click', (e) => {
+    if (e.target.id === 'confirm-dialog') settleConfirm(false);
+});
+
+// friend-request toast
+let _toastTimer = null;
+function showFriendToast(text) {
+    const toast = document.getElementById('friend-toast');
+    document.getElementById('friend-toast-text').textContent = text;
+    toast.classList.remove('hidden');
+    clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(hideFriendToast, 9000);
+}
+function hideFriendToast() {
+    clearTimeout(_toastTimer);
+    document.getElementById('friend-toast').classList.add('hidden');
+}
+document.getElementById('friend-toast-close').addEventListener('click', hideFriendToast);
+document.getElementById('friend-toast-view').addEventListener('click', async () => {
+    hideFriendToast();
+    if (!currentProfile) return;
+    await openFriendsModal();
+    document.getElementById('tab-requests').click();
+});
+
+
+function resetSignedOutUi() {
+    stopFriendRequestPolling();
+    hideFriendToast();
+    closeDotCard();
+    closePlaceSearch();
+    closePlacesPanel();
+    hideMapPlaceMenu();
+    _sharingCache = { key: null, value: {} };
+    if (tracker) {
+        tracker.setPlaceMode(null);
+        tracker.renderFriendIcons();
+        tracker.renderPlaces();
+    }
+}
+
 // friending
 async function sendFriendRequest(fromUserId, toUsername) {
     try {
@@ -2073,7 +2770,7 @@ async function sendFriendRequest(fromUserId, toUsername) {
 
 async function loadFriendRequests(userId) {
     try {
-        const { data, error } = await sb.from('friend_requests').select('id, from_user_id, from:from_user_id(username, color)').eq('to_user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
+        const { data, error } = await sb.from('friend_requests').select('id, from_user_id, from:from_user_id(username, color, avatar_url)').eq('to_user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
         
         if (error) {
             return [];
@@ -2087,7 +2784,7 @@ async function loadFriendRequests(userId) {
 
 async function loadPendingSentRequests(userId) {
     try {
-        const { data, error } = await sb.from('friend_requests').select('id, to_user_id, to:to_user_id(username, color)').eq('from_user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
+        const { data, error } = await sb.from('friend_requests').select('id, to_user_id, to:to_user_id(username, color, avatar_url)').eq('from_user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
         
         if (error) {
             return [];
@@ -2156,7 +2853,7 @@ async function rejectFriendRequest(requestId) {
 
 async function loadFriends(userId) {
     try {
-        const { data, error } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color), friend2:user_id_2(username, color)').or(`user_id_1.eq.${userId},user_id_2.eq.${userId}`);
+        const { data, error } = await sb.from('friends').select('id, user_id_1, user_id_2, friend1:user_id_1(username, color, avatar_url), friend2:user_id_2(username, color, avatar_url)').or(`user_id_1.eq.${userId},user_id_2.eq.${userId}`);
         
         if (error) {
             console.error('Friends load error:', error);
@@ -2184,13 +2881,64 @@ async function removeFriend(friendshipId) {
     }
 }
 
-async function updateFriendRequestBadge() {
+// Friend-request badge + toast. Polls while signed in; requests that
+// already existed at sign-in only set the badge, new ones toast.
+let _knownRequestIds = null; // null until the first fetch for this user
+let _friendRequestPollTimer = null;
+const FRIEND_REQUEST_POLL_MS = 30000;
+
+function setFriendRequestBadge(count) {
     const badge = document.getElementById('friend-request-badge');
-    if (!badge || !currentProfile) return;
-    const requests = await loadFriendRequests(currentProfile.id);
-    badge.textContent = requests.length > 0 ? String(requests.length) : '';
-    badge.classList.toggle('hidden', requests.length === 0);
+    if (!badge) return;
+    badge.textContent = count > 0 ? String(count) : '';
+    badge.classList.toggle('hidden', count === 0);
 }
+
+async function pollFriendRequests() {
+    if (!currentProfile) return;
+    const forUser = currentProfile.id;
+    const requests = await loadFriendRequests(forUser);
+    if (!currentProfile || currentProfile.id !== forUser) return;
+    setFriendRequestBadge(requests.length);
+    const ids = new Set(requests.map(r => String(r.id)));
+    if (_knownRequestIds === null) {
+        _knownRequestIds = ids; // pre-existing: badge only, no toast
+        return;
+    }
+    const fresh = requests.filter(r => !_knownRequestIds.has(String(r.id)));
+    _knownRequestIds = ids;
+    if (fresh.length === 1) {
+        const name = fresh[0].from?.username;
+        showFriendToast(name ? `Friend request from ${name}` : 'New friend request');
+    } else if (fresh.length > 1) {
+        showFriendToast(`${fresh.length} new friend requests`);
+    }
+}
+
+async function updateFriendRequestBadge() {
+    if (!currentProfile) return;
+    await pollFriendRequests();
+}
+
+function startFriendRequestPolling() {
+    stopFriendRequestPolling();
+    _knownRequestIds = null;
+    pollFriendRequests();
+    _friendRequestPollTimer = setInterval(() => {
+        if (!document.hidden) pollFriendRequests();
+    }, FRIEND_REQUEST_POLL_MS);
+}
+function stopFriendRequestPolling() {
+    if (_friendRequestPollTimer) clearInterval(_friendRequestPollTimer);
+    _friendRequestPollTimer = null;
+    _knownRequestIds = null;
+    setFriendRequestBadge(0);
+}
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentProfile && _friendRequestPollTimer) {
+        pollFriendRequests();
+    }
+});
 
 async function openFriendsModal() {
     document.getElementById('add-friend-modal').style.display = 'flex';
@@ -2217,9 +2965,7 @@ async function openFriendsModal() {
             
             const avatar = document.createElement('div');
             avatar.className = 'pending-sent-avatar';
-            avatar.style.background = toUser.color || '#9ed3af';
-            avatar.style.color = getContrastColor(toUser.color || '#9ed3af');
-            avatar.textContent = (toUser.username || '?')[0].toUpperCase();
+            fillAvatar(avatar, toUser);
             
             const username = document.createElement('span');
             username.className = 'pending-sent-username';
@@ -2262,9 +3008,7 @@ async function openFriendsModal() {
             
             const avatar = document.createElement('div');
             avatar.className = 'friend-request-avatar';
-            avatar.style.background = fromUser.color || '#9ed3af';
-            avatar.style.color = getContrastColor(fromUser.color || '#9ed3af');
-            avatar.textContent = (fromUser.username || '?')[0].toUpperCase();
+            fillAvatar(avatar, fromUser);
             
             const username = document.createElement('span');
             username.className = 'friend-request-username';
@@ -2329,9 +3073,7 @@ async function openFriendsModal() {
             
             const avatar = document.createElement('div');
             avatar.className = 'friend-avatar';
-            avatar.style.background = friend.color || '#9ed3af';
-            avatar.style.color = getContrastColor(friend.color || '#9ed3af');
-            avatar.textContent = (friend.username || '?')[0].toUpperCase();
+            fillAvatar(avatar, friend);
             
             const friendUsername = document.createElement('span');
             friendUsername.className = 'friend-username';
@@ -2344,8 +3086,21 @@ async function openFriendsModal() {
             removeBtn.className = 'friend-remove';
             removeBtn.textContent = '✕ Remove';
             removeBtn.addEventListener('click', async () => {
-                if (!confirm(`Remove ${friend.username || 'this friend'} from your friends?`)) return;
+                const name = friend.username || 'this friend';
+                const ok = await confirmDialog({
+                    title: `Remove ${name}?`,
+                    message: `${name} will be removed from your friends.`,
+                    confirmLabel: 'Remove',
+                });
+                if (!ok) return;
                 await removeFriend(friendship.id);
+                if (tracker) {
+                    const friendId = friendship.user_id_1 === currentProfile.id
+                        ? friendship.user_id_2 : friendship.user_id_1;
+                    delete tracker.friendsLocations[friendId];
+                    tracker.renderFriendIcons();
+                    tracker.updateMask();
+                }
                 openFriendsModal();
             });
             
@@ -2378,8 +3133,10 @@ sb.auth.onAuthStateChange(async (event, session) => {
             tracker.visitedLocations = [];
             tracker.friendsLocations = {};
             tracker._lastTrackedLocation = null;
+            tracker.renderFriendIcons();
+            tracker.renderPlaces();
         }
-        
+
         currentProfile = await loadProfile(session.user.id);
         if (!currentProfile) {
             currentProfile = { id: session.user.id, username: 'User', color: '#ffffff' };
@@ -2396,7 +3153,8 @@ sb.auth.onAuthStateChange(async (event, session) => {
         }
         if (window.setMapperChrome) window.setMapperChrome(true);
         updateProfileButton(currentProfile);
-        updateFriendRequestBadge();
+        if (tracker) tracker.renderPlaces();
+        startFriendRequestPolling();
         if (tracker) {
             tracker.startTracking();
             tracker.startBackgroundTracking();
@@ -2431,6 +3189,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
 
         _lastSignedInUserId = null;
         currentProfile = null;
+        resetSignedOutUi();
         updateProfileButton(null);
     }
 });
@@ -2479,6 +3238,7 @@ function sharePeople() {
     const people = [];
     if (tracker) {
         for (const friendId in tracker.friendsLocations) {
+            if (!getSharingSetting(friendId, 'circles')) continue;
             const friend = tracker.friendsLocations[friendId];
             people.push({ color: friend.color, locations: friend.locations });
         }
@@ -2822,6 +3582,25 @@ async function renderSharePhoto(withTiles = true) {
     }
     ctx.drawImage(fog, 0, 0);
 
+    if (includePrivacyBubblesInShare() && tracker.privacyBubbles) {
+        ctx.save();
+        ctx.strokeStyle = '#bc3229';
+        ctx.fillStyle = 'rgba(188, 50, 41, 0.12)';
+        ctx.lineWidth = Math.max(1.5, 2 * outScale);
+        ctx.setLineDash([6 * outScale, 6 * outScale]);
+        for (const bubble of tracker.privacyBubbles) {
+            const bp = map.project(L.latLng(bubble.lat, bubble.lng), zoom);
+            const bx = (bp.x - pNW.x) * k, by = (bp.y - pNW.y) * k;
+            const br = pixelRadius * (bubble.radius / 500);
+            if (bx < -br || bx > W + br || by < -br || by > H + br) continue;
+            ctx.beginPath();
+            ctx.arc(bx, by, br, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
     // caption + attribution
     const username = currentProfile && currentProfile.username;
     const caption = `Mapper${username ? ' · @' + username : ''}` +
@@ -2924,9 +3703,19 @@ document.getElementById('share-send').addEventListener('click', async () => {
 // Escape closes whichever modal is open
 document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!document.getElementById('confirm-dialog').classList.contains('hidden')) {
+        settleConfirm(false);
+        return;
+    }
+    hideMapPlaceMenu();
+    closeDotCard();
+    closePlaceSearch();
+    closePlacesPanel();
+    hideFriendToast();
+    if (tracker) tracker.setPlaceMode(null);
     if (tracker && tracker.editingBubble) {
         tracker.cancelBubbleEdit();
-        openProfileModal();
+        window.openMapperProfile();
         return;
     }
     ['profile-modal', 'add-friend-modal'].forEach(id => {

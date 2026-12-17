@@ -171,6 +171,12 @@
                         <span id="timestamps-status" class="sr-only">OFF</span>
                     </div>
                 </div>
+                <button type="button" id="place-search-btn" class="rail-btn" aria-label="Search places" title="Search places">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                </button>
+                <button type="button" id="places-btn" class="rail-btn" aria-label="Places" title="Places">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 3.9 1.1 5.6-5.1-2.8-5.1 2.8 1.1-5.6L3.8 9.5l5.7-.7L12 3.6z"/></svg>
+                </button>
                 <div id="zoom-controls" role="group" aria-label="Zoom">
                     <button type="button" id="zoom-in-btn" aria-label="Zoom in" title="Zoom in">+</button>
                     <button type="button" id="zoom-out-btn" aria-label="Zoom out" title="Zoom out">−</button>
@@ -197,6 +203,68 @@
                     <button type="button" id="bubble-cancel">Cancel</button>
                     <button type="button" id="bubble-save">Save bubble</button>
                 </div>
+            </div>
+
+            <div id="place-search" class="map-panel hidden" role="dialog" aria-label="Search places">
+                <div class="map-panel-head">
+                    <h2>Add a place</h2>
+                    <button type="button" class="map-panel-close" id="place-search-close" aria-label="Close search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <label class="sr-only" for="place-search-input">Place name</label>
+                <input type="text" id="place-search-input" placeholder="Place name" autocomplete="off" />
+                <div id="place-search-results"></div>
+                <p id="place-search-status" role="status"></p>
+                <p class="place-attribution">Search © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors · Nominatim</p>
+            </div>
+
+            <div id="places-panel" class="map-panel hidden" role="dialog" aria-label="Places">
+                <div class="map-panel-head">
+                    <h2>Places</h2>
+                    <button type="button" class="map-panel-close" id="places-close" aria-label="Close places"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <h3 class="places-heading">Favourites</h3>
+                <div id="favourites-list" class="places-list"></div>
+                <p id="favourites-empty" class="places-empty">No favourites yet</p>
+                <button type="button" id="add-favourite-on-map" class="places-add-btn">Add favourite on map</button>
+                <h3 class="places-heading">Want to go</h3>
+                <div id="want-to-go-list" class="places-list"></div>
+                <p id="want-to-go-empty" class="places-empty">No want-to-go places yet</p>
+                <button type="button" id="add-want-to-go-on-map" class="places-add-btn">Add want-to-go on map</button>
+            </div>
+
+            <div id="place-mode-banner" class="hidden" role="status">
+                <span id="place-mode-label">Tap map</span>
+                <button type="button" id="place-mode-cancel">Cancel</button>
+            </div>
+
+            <div id="map-place-menu" class="hidden" role="menu" aria-label="Place actions">
+                <button type="button" id="map-place-visited" role="menuitem">Add visited</button>
+                <button type="button" id="map-place-favourite" role="menuitem">Favourite</button>
+                <button type="button" id="map-place-want" role="menuitem">Want to go</button>
+                <button type="button" id="map-place-cancel" role="menuitem">Cancel</button>
+            </div>
+
+            <div id="dot-card" class="hidden" role="dialog" aria-label="Circle">
+                <div class="dot-card-head">
+                    <span id="dot-card-avatar" aria-hidden="true"></span>
+                    <div class="dot-card-title">
+                        <span id="dot-card-name"></span>
+                        <span id="dot-card-date"></span>
+                    </div>
+                    <button type="button" id="dot-card-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div id="dot-reactions" role="group" aria-label="Reactions">
+                    <button type="button" class="dot-reaction" data-reaction="like" aria-pressed="false" aria-label="Like"><span class="dot-reaction-symbol" aria-hidden="true">♥</span><span class="dot-reaction-count"></span></button>
+                    <button type="button" class="dot-reaction" data-reaction="fire" aria-pressed="false" aria-label="Fire"><span class="dot-reaction-symbol" aria-hidden="true">🔥</span><span class="dot-reaction-count"></span></button>
+                    <button type="button" class="dot-reaction" data-reaction="wow" aria-pressed="false" aria-label="Wow"><span class="dot-reaction-symbol" aria-hidden="true">😮</span><span class="dot-reaction-count"></span></button>
+                    <button type="button" class="dot-reaction" data-reaction="clap" aria-pressed="false" aria-label="Clap"><span class="dot-reaction-symbol" aria-hidden="true">👏</span><span class="dot-reaction-count"></span></button>
+                </div>
+            </div>
+
+            <div id="friend-toast" class="hidden" role="status">
+                <span id="friend-toast-text"></span>
+                <button type="button" id="friend-toast-view">View</button>
+                <button type="button" id="friend-toast-close" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
             </div>
 
             <div class="info" id="location-info" role="button" tabindex="0" aria-label="Show my location">
@@ -313,10 +381,27 @@
                         <span id="show-bubbles-status" class="sr-only">ON</span>
                     </div>
                 </div>
+                <div class="sharing-settings">
+                    <h4>Sharing</h4>
+                    <div id="sharing-list"></div>
+                    <p id="sharing-empty">No friends yet</p>
+                </div>
             </div>
 
             <button id="logout-btn"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>Log out</button>
             <p id="profile-status"></p>
+        </div>
+    </div>
+
+    <!-- confirm -->
+    <div id="confirm-dialog" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+        <div id="confirm-panel">
+            <h2 id="confirm-title"></h2>
+            <p id="confirm-message"></p>
+            <div class="confirm-actions">
+                <button type="button" id="confirm-cancel">Cancel</button>
+                <button type="button" id="confirm-ok">Remove</button>
+            </div>
         </div>
     </div>
 
