@@ -181,7 +181,7 @@
                     <button type="button" id="zoom-in-btn" aria-label="Zoom in" title="Zoom in">+</button>
                     <button type="button" id="zoom-out-btn" aria-label="Zoom out" title="Zoom out">−</button>
                 </div>
-                <button type="button" id="recenter-btn" class="is-centered" aria-label="Recenter on my location" title="Recenter on my location" aria-hidden="true" tabindex="-1">
+                <button type="button" id="recenter-btn" aria-label="Show my location" title="Show my location">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
                 </button>
             </div>
@@ -348,16 +348,11 @@
                 <button type="button" id="friend-toast-close" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
             </div>
 
-            <div class="info" id="location-info" role="button" tabindex="0" aria-label="Show my location">
-                <span class="info-pin" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
-                <p><span class="info-label">Current location</span><span id="coords">Tap to show your location</span></p>
-            </div>
 
             <section id="feed-screen" class="tab-screen hidden" aria-label="Feed">
                 <div class="tab-screen-inner">
                     <div class="tab-screen-head">
                         <h2>Feed</h2>
-                        <button type="button" id="feed-new-post">New post</button>
                     </div>
                     <p class="sync-status hidden" role="status"></p>
                     <div id="feed-list"></div>
@@ -468,43 +463,6 @@
         </div>
     </div>
 
-    <!-- new feed post -->
-    <div id="post-composer" class="sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="post-composer-title">
-        <div class="sheet-panel">
-            <div class="sheet-head">
-                <h2 id="post-composer-title">New post</h2>
-                <button type="button" class="sheet-close" id="post-composer-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-            </div>
-            <div class="sheet-field">
-                <span class="sheet-label">Photo / video</span>
-                <div id="post-media-preview" class="media-preview hidden"></div>
-                <div class="media-actions">
-                    <label class="media-attach" for="post-media-input">Attach</label>
-                    <input type="file" id="post-media-input" accept="image/*,video/*" class="hidden" />
-                    <button type="button" id="post-media-remove" class="media-remove hidden">Remove</button>
-                </div>
-            </div>
-            <div class="sheet-field">
-                <label for="post-caption">Caption</label>
-                <textarea id="post-caption" rows="3" placeholder="Write a caption"></textarea>
-            </div>
-            <div class="sheet-field">
-                <label for="post-place">Place</label>
-                <select id="post-place"></select>
-            </div>
-            <div class="sheet-field">
-                <span class="sheet-label">Tag friends</span>
-                <div id="post-tags" class="friend-picker"></div>
-                <p id="post-tags-empty" class="picker-empty">No friends yet</p>
-            </div>
-            <p id="post-composer-status" class="sheet-status" role="status"></p>
-            <div class="sheet-actions">
-                <button type="button" id="post-cancel">Cancel</button>
-                <button type="button" id="post-save" class="sheet-primary">Post</button>
-            </div>
-        </div>
-    </div>
-
     <!-- share photo -->
     <div id="share-photo" class="hidden">
         <div id="share-box" tabindex="0" role="group" aria-label="Photo area">
@@ -516,7 +474,6 @@
         <div id="share-bar">
             <div class="share-bar-head">
                 <h2>Share photo</h2>
-                <span id="share-count"></span>
                 <button type="button" id="share-cancel">Cancel</button>
             </div>
             <div id="share-presets" role="group" aria-label="Date range">
@@ -549,6 +506,19 @@
                 <button type="button" id="share-send">Share photo</button>
             </div>
             <button type="button" id="share-preview-messages">Share through messages</button>
+        </div>
+    </div>
+
+    <div id="feed-share-preview" class="hidden">
+        <div id="feed-share-panel">
+            <button id="feed-share-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            <h2>Share post</h2>
+            <img id="feed-share-img" alt="Post image">
+            <p id="feed-share-status" role="status"></p>
+            <div class="share-actions">
+                <button type="button" id="feed-share-save">Save image</button>
+                <button type="button" id="feed-share-send">Share image</button>
+            </div>
         </div>
     </div>
 

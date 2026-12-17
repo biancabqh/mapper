@@ -96,6 +96,24 @@ async function loadProfile(userId) {
     }
 }
 
+// Very dark circle colours (black especially) vanish against the
+// dark fog; they get a light halo/ring wherever circles render.
+function isDarkColor(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex || '');
+    if (!m) return false;
+    const n = parseInt(m[1], 16);
+    const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255)
+        + 0.114 * (n & 255)) / 255;
+    return lum < 0.16;
+}
+// Never auto-zoom in: every programmatic move pans/centres at the
+// current zoom. Only the user's own zoom controls/pinch change it
+// (plus the one initial centering on first location fix).
+function panMapTo(map, latlng, animate = true) {
+    if (!map) return;
+    if (animate) map.flyTo(latlng, map.getZoom(), { duration: 0.55 });
+    else map.panTo(latlng, { animate: false });
+}
 function getContrastColor(hex) {
     if (!hex || hex.length < 7) return '#000';
     const r = parseInt(hex.slice(1,3),16);
@@ -454,22 +472,13 @@ document.getElementById('profile-btn').addEventListener('click', () => {
     }
 });
 
-const locationInfo = document.getElementById('location-info');
-function handleLocationInfo() {
+// No coordinates readout: the round location button is the only
+// affordance — tap to show/recenter on my location.
+document.getElementById('recenter-btn').addEventListener('click', () => {
     if (!tracker) return;
     if (tracker.currentMarker) tracker.recenterOnLocation();
     else if (tracker.userId) tracker.startTracking();
     else tracker.requestGuestLocation();
-}
-locationInfo.addEventListener('click', handleLocationInfo);
-locationInfo.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        handleLocationInfo();
-    }
-});
-document.getElementById('recenter-btn').addEventListener('click', () => {
-    if (tracker) tracker.recenterOnLocation();
 });
 
 document.getElementById('close-profile').addEventListener('click', () => {
@@ -504,8 +513,6 @@ const heatmapSlider = document.getElementById('heatmap-slider');
 const heatmapStatus = document.getElementById('heatmap-status');
 if (heatmapToggle && heatmapSlider && heatmapStatus) {
     heatmapToggle.addEventListener('click', (e) => {
-        // only the switch itself flips the heatmap, not the whole button
-        if (!e.target.closest('.slider-switch')) return;
         // clicking the checkbox itself already toggled it natively
         if (e.target !== heatmapSlider) heatmapSlider.checked = !heatmapSlider.checked;
         heatmapEnabled = heatmapSlider.checked;
@@ -1291,13 +1298,23 @@ class MapTracker {
                 h: Math.min(height, Math.ceil(maxY + drawRadius)) - by,
             } };
         };
-        const drawPoints = (targetCtx, pts) => {
+        const drawPoints = (targetCtx, pts, radius = drawRadius) => {
             targetCtx.beginPath();
             for (let i = 0; i < pts.length; i += 2) {
-                targetCtx.moveTo(pts[i] + drawRadius, pts[i + 1]);
-                targetCtx.arc(pts[i], pts[i + 1], drawRadius, 0, Math.PI * 2);
+                targetCtx.moveTo(pts[i] + radius, pts[i + 1]);
+                targetCtx.arc(pts[i], pts[i + 1], radius, 0, Math.PI * 2);
             }
             targetCtx.fill();
+        };
+        // Heatmap: fill each circle separately so overlaps accumulate
+        // alpha (one batched path fills the union once — the old
+        // heatmap looked identical to the flat tint).
+        const drawHeatPoints = (targetCtx, pts) => {
+            for (let i = 0; i < pts.length; i += 2) {
+                targetCtx.beginPath();
+                targetCtx.arc(pts[i], pts[i + 1], drawRadius, 0, Math.PI * 2);
+                targetCtx.fill();
+            }
         };
 
         const people = [];
@@ -1341,13 +1358,38 @@ class MapTracker {
                 circleCtx.globalCompositeOperation = 'source-over';
                 circleCtx.clearRect(ux, uy, uw, uh);
 
+                // Dark colours (black): light halo ring around the
+                // union first, so the path reads against the fog.
+                if (!this._flatCanvas) this._flatCanvas = document.createElement('canvas');
+                const haloTmp = this._flatCanvas;
+                if (haloTmp.width !== width || haloTmp.height !== height) {
+                    haloTmp.width = width;
+                    haloTmp.height = height;
+                }
+                for (const person of everyone) {
+                    if (!isDarkColor(person.color)) continue;
+                    const { x, y, w, h } = person.bbox;
+                    const hc = haloTmp.getContext('2d');
+                    hc.setTransform(1, 0, 0, 1, 0, 0);
+                    hc.globalCompositeOperation = 'source-over';
+                    hc.clearRect(x, y, w, h);
+                    hc.fillStyle = 'rgba(0,0,0,1)';
+                    drawPoints(hc, person.pts,
+                        drawRadius + Math.max(2, drawRadius * 0.09));
+                    hc.globalCompositeOperation = 'source-in';
+                    hc.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                    hc.fillRect(x, y, w, h);
+                    circleCtx.drawImage(haloTmp, x, y, w, h, x, y, w, h);
+                }
+
                 if (this.heatmapEnabled) {
                     for (const person of everyone) {
                         const rgb = hexToRgb(person.color);
+                        const dark = isDarkColor(person.color);
                         const alpha = person.alpha !== undefined ? person.alpha
-                            : person === mine ? 0.32 : 0.3;
+                            : dark ? 0.42 : 0.2;
                         circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
-                        drawPoints(circleCtx, person.pts);
+                        drawHeatPoints(circleCtx, person.pts);
                     }
                 } else {
                     if (!this._flatCanvas) this._flatCanvas = document.createElement('canvas');
@@ -1366,7 +1408,7 @@ class MapTracker {
                         tc.fillStyle = 'rgba(0,0,0,1)';
                         drawPoints(tc, person.pts);
                         tc.globalCompositeOperation = 'source-in';
-                        tc.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
+                        tc.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${person.alpha !== undefined ? person.alpha : isDarkColor(person.color) ? 0.72 : 0.3})`;
                         tc.fillRect(x, y, w, h);
                         circleCtx.drawImage(tmp, x, y, w, h, x, y, w, h);
                     }
@@ -1517,8 +1559,7 @@ class MapTracker {
         document.getElementById('bubble-radius-value').textContent =
             this.formatRadius(this.editingBubble.radius);
         document.getElementById('bubble-editor').classList.remove('hidden');
-        this.map.setView([center.lat, center.lng],
-            Math.max(this.map.getZoom(), 15));
+        panMapTo(this.map, [center.lat, center.lng], false);
         this.renderPrivacyBubbles();
         this.renderBubbleMembers();
     }
@@ -1866,7 +1907,7 @@ class MapTracker {
             const marker = L.marker([ll.lat, ll.lng], {
                 icon: L.divIcon({
                     className: 'friend-location-icon',
-                    html: `<div class="friend-location-pointer skin-${skin}" style="--pointer-color:${color};color:${getContrastColor(color)}"><span class="location-pointer-pulse"></span><span class="location-pointer-face" style="background:${color}">${inner}</span></div>`,
+                    html: `<div class="friend-location-pointer skin-${skin}${isDarkColor(color) ? ' is-dark' : ''}" style="--pointer-color:${color};color:${getContrastColor(color)}"><span class="location-pointer-pulse"></span><span class="location-pointer-face" style="background:${color}">${inner}</span></div>`,
                     iconSize: [38, 38], iconAnchor: [19, 19],
                 }),
                 keyboard: false,
@@ -2052,8 +2093,7 @@ class MapTracker {
                 name.textContent = place.name;
                 name.addEventListener('click', () => {
                     closePlacesPanel();
-                    if (this.map) this.map.flyTo([place.lat, place.lng],
-                        Math.max(this.map.getZoom(), 13), { duration: 0.6 });
+                    panMapTo(this.map, [place.lat, place.lng]);
                 });
                 const remove = document.createElement('button');
                 remove.type = 'button';
@@ -2304,11 +2344,8 @@ class MapTracker {
                             this.recordBgDiagnostic({
                                 lastError: `${new Date().toISOString()} ${error.code || ''} ${error.message || error}`.trim(),
                             });
-                            if (error.code === 'NOT_AUTHORIZED') {
-                                const el = document.getElementById('coords');
-                                if (el && !this.currentMarker) {
-                                    el.textContent = 'Location blocked — allow location to uncover the map';
-                                }
+                            if (error.code === 'NOT_AUTHORIZED' && !this.currentMarker) {
+                                this.showLocationError('Location blocked — allow location to uncover the map');
                             }
                             renderBgDiagnostics();
                             return;
@@ -2383,12 +2420,17 @@ class MapTracker {
         return Math.sqrt(Math.pow(lat2 - lat1, 2) + Math.pow(lon2 - lon1, 2));
     }
 
+    showLocationError(text) {
+        if (this._locationErrorShown) return;
+        this._locationErrorShown = true;
+        if (typeof showFriendToast === 'function') showFriendToast(text);
+    }
+
     locationError(error) {
-        const el = document.getElementById('coords');
-        if (el && !this.currentMarker) {
-            el.textContent = error && error.code === error.PERMISSION_DENIED
+        if (!this.currentMarker) {
+            this.showLocationError(error && error.code === error.PERMISSION_DENIED
                 ? 'Location blocked — allow location to uncover the map'
-                : 'Location unavailable';
+                : 'Location unavailable');
         }
         this.updateRecenterButton();
     }
@@ -2397,9 +2439,6 @@ class MapTracker {
         if (!this.userId || this.watchId !== null || !navigator.geolocation) return;
         if (!this.map) { this._startTrackingWhenReady = true; return; }
         this.stopGuestLocation();
-        if (!this.currentMarker) {
-            document.getElementById('coords').textContent = 'Finding your location…';
-        }
         navigator.geolocation.getCurrentPosition(
             (position) => { if (this.userId) this.centerMapOnLocation(position.coords, true); },
             (error) => this.locationError(error)
@@ -2409,7 +2448,6 @@ class MapTracker {
                 if (!this.userId) return;
                 const { latitude, longitude } = position.coords;
                 this.addVisitedLocation(latitude, longitude);
-                this.updateDisplay(latitude, longitude);
                 this.updateCurrentMarker(latitude, longitude);
             },
             (error) => this.locationError(error),
@@ -2426,8 +2464,7 @@ class MapTracker {
                 const status = await navigator.permissions.query({ name: 'geolocation' });
                 granted = status.state === 'granted';
                 if (status.state === 'denied') {
-                    document.getElementById('coords').textContent =
-                        'Location blocked — allow location to uncover the map';
+                    this.showLocationError('Location blocked — allow location to uncover the map');
                 }
             }
         } catch (e) { /* Permissions API unavailable (e.g. iOS web view): wait for a tap */ }
@@ -2439,7 +2476,6 @@ class MapTracker {
         if (!this.map) { this._guestLocationWhenReady = true; return; }
         if (this.currentMarker) { this.recenterOnLocation(); return; }
         this._guestLocationRequested = true;
-        document.getElementById('coords').textContent = 'Finding your location…';
         navigator.geolocation.getCurrentPosition(
             (position) => { if (!this.userId) this.centerMapOnLocation(position.coords, false); },
             (error) => this.locationError(error)
@@ -2449,7 +2485,6 @@ class MapTracker {
                 (position) => {
                     if (this.userId) return;
                     const { latitude, longitude } = position.coords;
-                    this.updateDisplay(latitude, longitude);
                     this.updateCurrentMarker(latitude, longitude);
                 },
                 (error) => this.locationError(error),
@@ -2473,25 +2508,30 @@ class MapTracker {
         this.stopGuestLocation();
         if (this.currentMarker && this.map) this.map.removeLayer(this.currentMarker);
         this.currentMarker = null;
-        document.getElementById('coords').textContent = 'Tap to show your location';
         this.hideTooltip();
         this.updateRecenterButton();
     }
 
     centerMapOnLocation(coords, record = !!this.userId) {
         if (!this.map) return;
-        this.map.setView([coords.latitude, coords.longitude], 15);
+        // One initial zoom on the very first location fix; after that
+        // centering never changes zoom again.
+        if (!this._centeredOnce) {
+            this._centeredOnce = true;
+            this.map.setView([coords.latitude, coords.longitude],
+                Math.max(this.map.getZoom(), 15));
+        } else {
+            panMapTo(this.map, [coords.latitude, coords.longitude], false);
+        }
         if (record) this.addVisitedLocation(coords.latitude, coords.longitude);
         this.updateCurrentMarker(coords.latitude, coords.longitude);
-        this.updateDisplay(coords.latitude, coords.longitude);
         this.updateRecenterButton();
     }
 
     recenterOnLocation() {
         if (!this.map || !this.currentMarker) return;
-        const latlng = this.currentMarker.getLatLng();
-        this.map.flyTo(latlng, Math.max(this.map.getZoom(), 15), { duration: 0.45 });
-        // flyTo ends with moveend; update now too so the button state is
+        panMapTo(this.map, this.currentMarker.getLatLng());
+        // Pan ends with moveend; update now too so the button state is
         // correct even if the animation is interrupted.
         setTimeout(() => this.updateRecenterButton(), 500);
     }
@@ -2499,13 +2539,13 @@ class MapTracker {
     updateRecenterButton() {
         const btn = document.getElementById('recenter-btn');
         if (!btn) return;
-        let centered = true;
+        let centered = false;
         if (this.map && this.currentMarker) {
             const markerPoint = this.map.latLngToContainerPoint(this.currentMarker.getLatLng());
             const size = this.map.getSize();
             const dx = markerPoint.x - size.x / 2;
             const dy = markerPoint.y - size.y / 2;
-            centered = Math.sqrt(dx * dx + dy * dy) <= 24 && this.map.getZoom() >= 14;
+            centered = Math.sqrt(dx * dx + dy * dy) <= 24;
         }
         btn.classList.toggle('is-centered', centered);
         btn.setAttribute('aria-hidden', centered ? 'true' : 'false');
@@ -2533,7 +2573,7 @@ class MapTracker {
         const skin = this.userId ? currentSkin() : 'plain';
         return L.divIcon({
             className: 'location-pointer-icon',
-            html: `<div class="location-pointer skin-${skin}" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face">${inner}</span></div>`,
+            html: `<div class="location-pointer skin-${skin}${isDarkColor(color) ? ' is-dark' : ''}" style="--pointer-color:${color}"><span class="location-pointer-pulse"></span><span class="location-pointer-face">${inner}</span></div>`,
             iconSize: [42, 42],
             iconAnchor: [21, 21],
         });
@@ -2557,6 +2597,7 @@ class MapTracker {
 
     updateCurrentMarker(lat, lon) {
         if (!this.map) return;
+        this._locationErrorShown = false;
         if (this.currentMarker) {
             this.currentMarker.setLatLng([lat, lon]);
         } else {
@@ -2581,7 +2622,6 @@ class MapTracker {
             this.map.on('mousemove', (e) => {
                 if (isDragging) {
                     this.currentMarker.setLatLng(e.latlng);
-                    this.updateDisplay(e.latlng.lat, e.latlng.lng);
                     this.addVisitedLocation(e.latlng.lat, e.latlng.lng);
                     gameOnPlayerMove();
                 }
@@ -2596,9 +2636,6 @@ class MapTracker {
         gameOnPlayerMove();
     }
 
-    updateDisplay(lat, lon) {
-        document.getElementById('coords').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
-    }
 }
 
 // ---- places, reactions, sharing, toast, confirm ---------------------
@@ -3523,35 +3560,6 @@ function applyShareDateFilter() {
     const range = shareDateRange();
     tracker._dateFilter = shareState.preset === 'all' ? null : range;
     tracker.updateMask();
-    updateShareCount();
-}
-
-function updateShareCount() {
-    const el = document.getElementById('share-count');
-    if (!shareState.open || !tracker || !tracker.map || !shareState.box) { el.textContent = ''; return; }
-    const { x, y, w, h } = shareState.box;
-    const range = shareDateRange();
-    const scale = Math.pow(2, tracker.map.getZoom());
-    const ref = tracker.map.project(tracker.map.containerPointToLatLng(L.point(0, 0)), 0);
-    const baseX = -ref.x * scale, baseY = -ref.y * scale;
-    const center = tracker.map.getCenter();
-    const r = Math.abs(
-        tracker.map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
-        tracker.map.latLngToContainerPoint(center).y);
-    let n = 0;
-    for (const person of sharePeople()) {
-        for (const loc of person.locations) {
-            if (shareState.preset !== 'all') {
-                const t = loc.ts ? Date.parse(loc.ts) : NaN;
-                if (!(t >= range.from && t <= range.to)) continue;
-            }
-            tracker.projected0(loc);
-            const px = loc._px0 * scale + baseX;
-            const py = loc._py0 * scale + baseY;
-            if (px >= x - r && px <= x + w + r && py >= y - r && py <= y + h + r) n++;
-        }
-    }
-    el.textContent = `${n} circle${n === 1 ? '' : 's'}`;
 }
 
 function layoutShareBox() {
@@ -3646,7 +3654,7 @@ window.addEventListener('resize', () => { if (shareState.open) clampShareBox(); 
         shareState.box = b;
         clampShareBox();
     });
-    const end = () => { if (drag) { drag = null; updateShareCount(); } };
+    const end = () => { drag = null; };
     boxEl.addEventListener('pointerup', end);
     boxEl.addEventListener('pointercancel', end);
     boxEl.addEventListener('keydown', (e) => {
@@ -3661,7 +3669,6 @@ window.addEventListener('resize', () => { if (shareState.open) clampShareBox(); 
         else return;
         e.preventDefault();
         clampShareBox();
-        updateShareCount();
     });
 })();
 
@@ -3688,9 +3695,6 @@ document.querySelectorAll('.share-preset').forEach(btn => {
 ['share-from', 'share-to'].forEach(id =>
     document.getElementById(id).addEventListener('change', applyShareDateFilter));
 
-// keep the circle count honest while panning/zooming behind the box
-setInterval(() => { if (shareState.open) updateShareCount(); }, 1200);
-
 function inviteText(code) {
     const username = currentProfile && currentProfile.username;
     const who = username ? ` as @${username}` : '';
@@ -3704,13 +3708,25 @@ function inviteText(code) {
 // Returns the names of any perks this invite just unlocked ([] when
 // the share was cancelled / failed). Callers in the skin picker and
 // games panel surface that; the share bar keeps its own status text.
-async function shareThroughMessages(statusEl) {
+async function shareThroughMessages(statusEl, viaSms = false) {
     // Every invite/share creates a real invites row (queued offline);
     // the code in the text is what redeem_invite() claims. Unlocks
     // land when someone accepts, not when the invite is sent — the
     // returned names are only the offline-proxy fallback's.
     const invite = await createInvite().catch(() => null);
     const text = inviteText(invite && invite.code);
+    if (viaSms) {
+        // "Share through messages" opens Messages itself (sms:),
+        // not the generic share sheet. Invite code/link ride along.
+        const newly = recordInviteAction();
+        if (invite && statusEl) statusEl.textContent = `Invite code ${invite.code}`;
+        const a = document.createElement('a');
+        a.href = `sms:?&body=${encodeURIComponent(text)}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return newly;
+    }
     if (navigator.share) {
         try {
             await navigator.share({ title: 'Mapper', text });
@@ -3731,9 +3747,9 @@ async function shareThroughMessages(statusEl) {
     }
 }
 document.getElementById('share-messages').addEventListener('click', () =>
-    shareThroughMessages(document.getElementById('share-status')));
+    shareThroughMessages(document.getElementById('share-status'), true));
 document.getElementById('share-preview-messages').addEventListener('click', () =>
-    shareThroughMessages(document.getElementById('share-preview-status')));
+    shareThroughMessages(document.getElementById('share-preview-status'), true));
 
 // Render the boxed area: CORS tiles (OpenTopoMap sends ACAO: *) under
 // the same fog + coloured circles as the live map, date-filtered. If
@@ -3835,13 +3851,20 @@ async function renderSharePhoto(withTiles = true) {
         }
         return { color: person.color, alpha: person.alpha, pts };
     });
-    const drawPts = (c, pts) => {
+    const drawPts = (c, pts, radius = pixelRadius) => {
         c.beginPath();
         for (let i = 0; i < pts.length; i += 2) {
-            c.moveTo(pts[i] + pixelRadius, pts[i + 1]);
-            c.arc(pts[i], pts[i + 1], pixelRadius, 0, Math.PI * 2);
+            c.moveTo(pts[i] + radius, pts[i + 1]);
+            c.arc(pts[i], pts[i + 1], radius, 0, Math.PI * 2);
         }
         c.fill();
+    };
+    const drawHeatPts = (c, pts) => {
+        for (let i = 0; i < pts.length; i += 2) {
+            c.beginPath();
+            c.arc(pts[i], pts[i + 1], pixelRadius, 0, Math.PI * 2);
+            c.fill();
+        }
     };
     fctx.globalCompositeOperation = 'destination-out';
     fctx.fillStyle = 'rgba(0, 0, 0, 1)';
@@ -3853,17 +3876,30 @@ async function renderSharePhoto(withTiles = true) {
     for (const person of people) {
         if (!person.pts.length) continue;
         const [r, g, b] = hexToRgb(person.color);
+        if (isDarkColor(person.color)) {
+            // light halo so a black path reads on the fog/photo
+            tctx.globalCompositeOperation = 'source-over';
+            tctx.clearRect(0, 0, W, H);
+            tctx.fillStyle = 'rgba(0,0,0,1)';
+            drawPts(tctx, person.pts,
+                pixelRadius + Math.max(2, pixelRadius * 0.09));
+            tctx.globalCompositeOperation = 'source-in';
+            tctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+            tctx.fillRect(0, 0, W, H);
+            fctx.globalCompositeOperation = 'source-over';
+            fctx.drawImage(tmp, 0, 0);
+        }
         if (tracker.heatmapEnabled) {
             fctx.globalCompositeOperation = 'source-over';
-            fctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
-            drawPts(fctx, person.pts);
+            fctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : isDarkColor(person.color) ? 0.42 : 0.2})`;
+            drawHeatPts(fctx, person.pts);
         } else {
             tctx.globalCompositeOperation = 'source-over';
             tctx.clearRect(0, 0, W, H);
             tctx.fillStyle = 'rgba(0,0,0,1)';
             drawPts(tctx, person.pts);
             tctx.globalCompositeOperation = 'source-in';
-            tctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
+            tctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : isDarkColor(person.color) ? 0.72 : 0.3})`;
             tctx.fillRect(0, 0, W, H);
             fctx.globalCompositeOperation = 'source-over';
             fctx.drawImage(tmp, 0, 0);
@@ -4002,7 +4038,7 @@ document.addEventListener('keydown', (e) => {
     closeDotCard();
     closeNoteEditor();
     closeNoteView();
-    closePostComposer();
+    closeFeedSharePreview();
     closePlacesPanel();
     hideFriendToast();
     if (tracker) tracker.setPlaceMode(null);
@@ -5870,8 +5906,7 @@ document.getElementById('note-view-map').addEventListener('click', () => {
     closeNoteView();
     switchTab('map');
     if (note && tracker && tracker.map) {
-        tracker.map.flyTo([note.lat, note.lng],
-            Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
+        panMapTo(tracker.map, [note.lat, note.lng]);
     }
 });
 document.getElementById('add-note-btn').addEventListener('click', () => {
@@ -5965,8 +6000,7 @@ function feedCard(post) {
         placeEl.type = 'button';
         placeEl.addEventListener('click', () => {
             switchTab('map');
-            if (tracker && tracker.map) tracker.map.flyTo([post.lat, post.lng],
-                Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
+            if (tracker && tracker.map) panMapTo(tracker.map, [post.lat, post.lng]);
         });
     } else {
         placeEl = document.createElement('span');
@@ -6043,16 +6077,7 @@ function feedCard(post) {
     shareBtn.type = 'button';
     shareBtn.className = 'feed-action feed-share';
     shareBtn.textContent = 'Share';
-    shareBtn.addEventListener('click', async () => {
-        const text = [post.caption, post.placeName].filter(Boolean).join(' — ');
-        if (navigator.share) {
-            try { await navigator.share({ title: 'Mapper', text }); return; }
-            catch (e) { if (e && e.name === 'AbortError') return; }
-        }
-        try { await navigator.clipboard.writeText(text); shareBtn.textContent = 'Copied'; }
-        catch (e) { /* clipboard unavailable */ }
-        setTimeout(() => { shareBtn.textContent = 'Share'; }, 1600);
-    });
+    shareBtn.addEventListener('click', () => openFeedSharePreview(post, shareBtn));
     actions.append(likeBtn, commentBtn, shareBtn);
     card.appendChild(actions);
 
@@ -6102,83 +6127,218 @@ function feedCard(post) {
     return card;
 }
 
-// new post composer
-let _postDraft = null; // {media, tags:Set}
-let _syncPostMedia = null;
-async function openPostComposer() {
-    if (!currentProfile) { window.openMapperAuth(false); return; }
-    _postDraft = { media: null, tags: new Set() };
-    document.getElementById('post-caption').value = '';
-    document.getElementById('post-composer-status').textContent = '';
-    if (_syncPostMedia) _syncPostMedia();
-    const select = document.getElementById('post-place');
-    select.innerHTML = '';
-    const none = document.createElement('option');
-    none.value = '';
-    none.textContent = 'No place';
-    select.appendChild(none);
-    const places = tracker ? tracker.loadPlaces() : { favourites: [], wantToGo: [] };
-    const options = [
-        ...places.favourites.map(pl => ({ ...pl, group: 'Favourite' })),
-        ...places.wantToGo.map(pl => ({ ...pl, group: 'Want to go' })),
-        ...loadNotes().map(n => ({ name: n.placeName, lat: n.lat, lng: n.lng, group: 'Note' })),
-    ];
-    if (tracker && tracker.map) {
-        const c = tracker.map.getCenter();
-        options.unshift({ name: formatCoords(c.lat, c.lng), lat: c.lat, lng: c.lng, group: 'Map centre' });
-    }
-    for (const option of options) {
-        const el = document.createElement('option');
-        el.value = JSON.stringify({ name: option.name, lat: option.lat, lng: option.lng });
-        el.textContent = `${option.group}: ${option.name}`;
-        select.appendChild(el);
-    }
-    document.getElementById('post-composer').classList.remove('hidden');
-    const friends = await getFriends();
-    if (!_postDraft) return;
-    renderFriendPicker(document.getElementById('post-tags'),
-        document.getElementById('post-tags-empty'), friends, _postDraft.tags);
+// ---- feed post share image ------------------------------------------
+// Sharing a post shares a rendered image of the post itself (photo,
+// caption, place, author) — never the current location or a map photo.
+let _feedShare = null; // {blob, file, url, post}
+
+function loadShareImage(src) {
+    return new Promise(resolve => {
+        if (!src) return resolve(null);
+        const img = new Image();
+        if (/^https?:/i.test(src)) img.crossOrigin = 'anonymous';
+        const timer = setTimeout(() => resolve(null), 6000);
+        img.onload = () => { clearTimeout(timer); resolve(img); };
+        img.onerror = () => { clearTimeout(timer); resolve(null); };
+        img.src = src;
+    });
 }
-function closePostComposer() {
-    const el = document.getElementById('post-composer');
+function loadShareVideoFrame(src) {
+    return new Promise(resolve => {
+        if (!src) return resolve(null);
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        if (/^https?:/i.test(src)) video.crossOrigin = 'anonymous';
+        const timer = setTimeout(() => resolve(null), 6000);
+        video.onloadedmetadata = () => {
+            try { video.currentTime = Math.min(0.1, (video.duration || 1) / 2); }
+            catch (e) { clearTimeout(timer); resolve(null); }
+        };
+        video.onseeked = () => { clearTimeout(timer); resolve(video); };
+        video.onerror = () => { clearTimeout(timer); resolve(null); };
+        video.src = src;
+    });
+}
+function wrapShareText(ctx, text, maxWidth, maxLines) {
+    const lines = [];
+    for (const para of String(text || '').split('\n')) {
+        let line = '';
+        for (const word of para.split(/\s+/).filter(Boolean)) {
+            const next = line ? line + ' ' + word : word;
+            if (ctx.measureText(next).width <= maxWidth || !line) line = next;
+            else { lines.push(line); line = word; }
+            if (lines.length >= maxLines) break;
+        }
+        if (line && lines.length < maxLines) lines.push(line);
+        if (lines.length >= maxLines) break;
+    }
+    return lines;
+}
+async function renderFeedPostImage(post, withPhoto = true) {
+    const W = 1080, pad = 64;
+    const author = post.author || {};
+    const username = author.username || 'Me';
+    const color = /^#[0-9a-f]{6}$/i.test(author.color || '') ? author.color : '#1d6a43';
+    const placeLine = [post.placeName, formatDotDate(post.createdAt)]
+        .filter(Boolean).join(' · ');
+    const tagsLine = (post.tags || []).length
+        ? 'With ' + post.tags.map(t => t.username).join(', ') : '';
+
+    let photo = null, photoW = 0, photoH = 0;
+    if (withPhoto && post.media && post.media.dataUrl) {
+        photo = post.media.kind === 'video'
+            ? await loadShareVideoFrame(post.media.dataUrl)
+            : await loadShareImage(post.media.dataUrl);
+        if (photo) {
+            photoW = photo.videoWidth || photo.naturalWidth || 0;
+            photoH = photo.videoHeight || photo.naturalHeight || 0;
+            if (!photoW || !photoH) photo = null;
+        }
+    }
+    const avatar = withPhoto && author.avatar_url
+        ? await loadShareImage(author.avatar_url) : null;
+
+    const measure = document.createElement('canvas').getContext('2d');
+    measure.font = '400 42px Inter, system-ui, sans-serif';
+    const captionLines = post.caption
+        ? wrapShareText(measure, post.caption, W - pad * 2, 6) : [];
+    const headerH = 168;
+    const imgH = photo
+        ? Math.round(Math.max(540, Math.min(1080, W * photoH / photoW))) : 0;
+    const captionH = captionLines.length ? captionLines.length * 58 + 36 : 0;
+    const tagsH = tagsLine ? 56 : 0;
+    const footerH = 120;
+    const H = headerH + imgH + captionH + tagsH + footerH;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'middle';
+
+    // author header
+    const avR = 48, avX = pad + avR, avY = headerH / 2;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(avX, avY, avR, 0, Math.PI * 2); ctx.clip();
+    if (avatar) {
+        ctx.drawImage(avatar, avX - avR, avY - avR, avR * 2, avR * 2);
+    } else {
+        ctx.fillStyle = color;
+        ctx.fillRect(avX - avR, avY - avR, avR * 2, avR * 2);
+        ctx.fillStyle = getContrastColor(color);
+        ctx.font = '700 48px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(username.trim().charAt(0).toUpperCase() || '?', avX, avY + 2);
+        ctx.textAlign = 'left';
+    }
+    ctx.restore();
+    ctx.fillStyle = '#12291c';
+    ctx.font = '700 46px Inter, system-ui, sans-serif';
+    ctx.fillText(username, pad + avR * 2 + 28, placeLine ? avY - 30 : avY,
+        W - pad * 2 - avR * 2 - 28);
+    if (placeLine) {
+        ctx.fillStyle = '#55705f';
+        ctx.font = '600 34px Inter, system-ui, sans-serif';
+        ctx.fillText(placeLine, pad + avR * 2 + 28, avY + 32,
+            W - pad * 2 - avR * 2 - 28);
+    }
+
+    // photo, cover-cropped
+    let y = headerH;
+    if (photo) {
+        const scale = Math.max(W / photoW, imgH / photoH);
+        const dw = photoW * scale, dh = photoH * scale;
+        ctx.drawImage(photo, (W - dw) / 2, y + (imgH - dh) / 2, dw, dh);
+        y += imgH;
+    }
+
+    // caption + tags
+    if (captionLines.length) {
+        ctx.fillStyle = '#12291c';
+        ctx.font = '400 42px Inter, system-ui, sans-serif';
+        captionLines.forEach((line, i) =>
+            ctx.fillText(line, pad, y + 52 + i * 58));
+        y += captionH;
+    }
+    if (tagsLine) {
+        ctx.fillStyle = '#1d6a43';
+        ctx.font = '600 36px Inter, system-ui, sans-serif';
+        ctx.fillText(tagsLine, pad, y + 28, W - pad * 2);
+        y += tagsH;
+    }
+
+    // footer
+    ctx.fillStyle = '#e7f4ec';
+    ctx.fillRect(0, H - footerH, W, footerH);
+    ctx.fillStyle = '#1d6a43';
+    ctx.beginPath(); ctx.arc(pad + 16, H - footerH / 2, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(pad + 16, H - footerH / 2, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#12291c';
+    ctx.font = '750 44px Inter, system-ui, sans-serif';
+    ctx.fillText('Mapper', pad + 52, H - footerH / 2 + 2);
+
+    return new Promise((resolve, reject) => {
+        try { canvas.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'); }
+        catch (e) { reject(e); }
+    });
+}
+async function openFeedSharePreview(post, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
+    try {
+        let blob;
+        try { blob = await renderFeedPostImage(post, true); }
+        catch (e) { blob = await renderFeedPostImage(post, false); }
+        if (_feedShare && _feedShare.url) URL.revokeObjectURL(_feedShare.url);
+        _feedShare = { blob, post,
+            file: new File([blob], 'mapper-post.png', { type: 'image/png' }),
+            url: URL.createObjectURL(blob) };
+        document.getElementById('feed-share-img').src = _feedShare.url;
+        document.getElementById('feed-share-status').textContent = '';
+        document.getElementById('feed-share-preview').classList.remove('hidden');
+    } catch (e) {
+        if (btn) btn.textContent = 'Could not create image';
+        setTimeout(() => { if (btn) btn.textContent = 'Share'; }, 1800);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            if (btn.textContent === 'Creating…') btn.textContent = 'Share';
+        }
+    }
+}
+function closeFeedSharePreview() {
+    const el = document.getElementById('feed-share-preview');
     if (el) el.classList.add('hidden');
-    _postDraft = null;
 }
-async function savePost() {
-    if (!_postDraft || !currentProfile) return;
-    const status = document.getElementById('post-composer-status');
-    const caption = document.getElementById('post-caption').value.trim();
-    if (!_postDraft.media && !caption) { status.textContent = 'Add a photo or caption'; return; }
-    let place = null;
-    try { place = JSON.parse(document.getElementById('post-place').value || 'null'); }
-    catch (e) { place = null; }
-    const friends = await getFriends();
-    const byId = Object.fromEntries(friends.map(f => [f.id, f]));
-    const post = {
-        id: localId(), noteId: null, author: myAuthor(), caption,
-        placeName: place ? place.name : '', lat: place ? place.lat : null,
-        lng: place ? place.lng : null, media: _postDraft.media,
-        tags: [..._postDraft.tags].filter(id => byId[id])
-            .map(id => ({ id, username: byId[id].username })),
-        createdAt: new Date().toISOString(), likes: [], comments: [],
-    };
-    const posts = loadFeedPosts();
-    posts.push(post);
-    if (!saveLocal('feed', posts)) { status.textContent = 'Storage full'; return; }
-    enqueueSync({ type: 'feed-upsert', post });
-    closePostComposer();
-    renderFeed();
+function saveFeedShareImage() {
+    if (!_feedShare) return;
+    const url = URL.createObjectURL(_feedShare.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mapper-post.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    document.getElementById('feed-share-status').textContent = 'Saved';
 }
-_syncPostMedia = wireMediaPicker('post-media-input', 'post-media-preview',
-    'post-media-remove', 'post-composer-status',
-    { get media() { return _postDraft ? _postDraft.media : null; },
-      set media(v) { if (_postDraft) _postDraft.media = v; } });
-document.getElementById('feed-new-post').addEventListener('click', openPostComposer);
-document.getElementById('post-save').addEventListener('click', savePost);
-document.getElementById('post-cancel').addEventListener('click', closePostComposer);
-document.getElementById('post-composer-close').addEventListener('click', closePostComposer);
-document.getElementById('post-composer').addEventListener('click', (e) => {
-    if (e.target.id === 'post-composer') closePostComposer();
+document.getElementById('feed-share-close').addEventListener('click', closeFeedSharePreview);
+document.getElementById('feed-share-preview').addEventListener('click', (e) => {
+    if (e.target.id === 'feed-share-preview') closeFeedSharePreview();
+});
+document.getElementById('feed-share-save').addEventListener('click', saveFeedShareImage);
+document.getElementById('feed-share-send').addEventListener('click', async () => {
+    if (!_feedShare) return;
+    const post = _feedShare.post;
+    const text = [post.caption, post.placeName].filter(Boolean).join(' — ');
+    const data = { files: [_feedShare.file], title: 'Mapper', text };
+    if (navigator.canShare && navigator.canShare(data)) {
+        try { await navigator.share(data); return; }
+        catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    saveFeedShareImage();
 });
 
 // ---- messages ---------------------------------------------------------
@@ -6407,7 +6567,7 @@ function refreshLocalSurfaces() {
     _seenRemoteGameIds.clear();
     closeNoteEditor();
     closeNoteView();
-    closePostComposer();
+    closeFeedSharePreview();
     closeThread();
     if (!currentProfile && _activeTab !== 'map') switchTab('map');
     if (!currentProfile) stopGame();
@@ -6779,7 +6939,7 @@ function renderSkinPicker() {
             : isUnlocked ? 'Unlocked'
             : `${perk.invites} invite${perk.invites === 1 ? '' : 's'}`;
         btn.innerHTML =
-            `<span class="skin-preview skin-${perk.skin}" style="--pointer-color:${color}" aria-hidden="true">` +
+            `<span class="skin-preview skin-${perk.skin}${isDarkColor(color) ? ' is-dark' : ''}" style="--pointer-color:${color}" aria-hidden="true">` +
             '<span class="location-pointer-pulse"></span>' +
             `<span class="location-pointer-face" style="background:${color}"><span class="skin-preview-dot"></span></span></span>` +
             `<span class="skin-option-name">${perk.name}</span>` +
@@ -7461,16 +7621,14 @@ function beginPlay(session) {
             radius: radiusM, color: '#1d6a43', weight: 2, dashArray: '7 6',
             fillColor: '#1d6a43', fillOpacity: 0.05, interactive: false,
         }).addTo(gameState.layer);
-        tracker.map.flyTo([centre.lat, centre.lng],
-            radiusM <= 500 ? 15 : radiusM <= 1000 ? 14 : 13, { duration: 0.45 });
+        panMapTo(tracker.map, [centre.lat, centre.lng]);
         rebuildCoverTrail(session.id);
         coverTrailFromPlayer();
     } else {
         startGameCommon({ ...base, type: 'capture', targets: [] });
         for (let i = 0; i < CAPTURE_TARGETS; i++) spawnCaptureTarget();
         const pos = gamePlayerPos();
-        if (pos) tracker.map.flyTo([pos.lat, pos.lng],
-            Math.max(tracker.map.getZoom(), 15), { duration: 0.45 });
+        if (pos) panMapTo(tracker.map, [pos.lat, pos.lng]);
     }
     gameHudUpdate();
 }
