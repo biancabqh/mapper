@@ -45,27 +45,6 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 let tracker = null;
 let currentProfile = null;
-let expiryOption = 7;
-
-const selected = document.getElementById("expiry-selected");
-const options = document.getElementById("expiry-options");
-
-selected.addEventListener("click", () => {
-    options.classList.toggle("hidden");
-});
-
-document.querySelectorAll(".expiry-option").forEach(option => {
-    option.addEventListener("click", () => {
-
-        expiryOption = option.dataset.days;
-
-        document.getElementById('expiry-selected-text').textContent = option.textContent;
-
-        options.classList.add("hidden");
-    });
-
-});
-
 // profile
 async function loadProfile(userId) {
     try {
@@ -236,6 +215,7 @@ async function cancelRecovery() {
     recoveryPending = false;
     isRecovery = false;
     clearAuthHash();
+    closeSharePhoto();
     if (tracker) {
         tracker.cancelBubbleEdit();
         tracker.userId = null;
@@ -386,6 +366,7 @@ document.getElementById('auth-forgot').addEventListener('click', async () => {
 document.getElementById('logout-btn').addEventListener('click', async () => {
     document.getElementById('profile-modal').style.display = 'none';
     document.getElementById('auth-screen').style.display = 'none';
+    closeSharePhoto();
     if (tracker) {
         tracker.cancelBubbleEdit();
         tracker.stopForegroundTracking();
@@ -889,6 +870,9 @@ class MapTracker {
             
             L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
                 maxZoom: 17,
+                // OpenTopoMap sends Access-Control-Allow-Origin: *, so
+                // CORS tiles keep the share-photo export canvas untainted
+                crossOrigin: true,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
             }).addTo(this.map);
 
@@ -1205,6 +1189,13 @@ class MapTracker {
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             for (const location of locations) {
                 stats.considered++;
+                if (this._dateFilter) {
+                    if (location._tsMs === undefined) {
+                        location._tsMs = location.ts ? Date.parse(location.ts) : NaN;
+                    }
+                    if (!(location._tsMs >= this._dateFilter.from &&
+                          location._tsMs <= this._dateFilter.to)) continue;
+                }
                 this.projected0(location);
                 const x = location._px0 * scale + baseX;
                 if (x < -drawRadius || x > width + drawRadius) continue;
@@ -2445,107 +2436,489 @@ sb.auth.onAuthStateChange(async (event, session) => {
 });
 
 
-// share
-async function createShareLink() {
-    const { data: { session } } = await sb.auth.getSession();
+// ---- share photo ----------------------------------------------------
+// Share is a photo of a chosen map area: drag/resize the box, zoom/pan
+// the map behind it, pick a date range, export tiles + fog/circles to
+// an image. No QR code, no share link. (Old share.html links still work
+// for anyone who has one; nothing here creates new ones.)
+const shareState = {
+    open: false,
+    box: null,          // {x, y, w, h} in client px
+    preset: 'all',
+    blob: null,
+    file: null,
+    previewUrl: null,
+};
 
-    if (!session || recoveryPending) {
+function shareDateRange() {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    switch (shareState.preset) {
+        case 'today': {
+            const start = new Date(); start.setHours(0, 0, 0, 0);
+            return { from: start.getTime(), to: now, label: 'Today' };
+        }
+        case 'week': return { from: now - 7 * day, to: now, label: 'Last 7 days' };
+        case 'month': return { from: now - 30 * day, to: now, label: 'Last 30 days' };
+        case 'custom': {
+            const fromVal = document.getElementById('share-from').value;
+            const toVal = document.getElementById('share-to').value;
+            const from = fromVal ? new Date(fromVal + 'T00:00:00').getTime() : -Infinity;
+            const to = toVal ? new Date(toVal + 'T23:59:59.999').getTime() : Infinity;
+            const fmt = v => new Date(v + 'T00:00:00').toLocaleDateString(undefined,
+                { month: 'short', day: 'numeric', year: 'numeric' });
+            const label = fromVal && toVal ? `${fmt(fromVal)} – ${fmt(toVal)}`
+                : fromVal ? `From ${fmt(fromVal)}` : toVal ? `Until ${fmt(toVal)}` : '';
+            return { from, to, label };
+        }
+        default: return { from: -Infinity, to: Infinity, label: '' };
+    }
+}
+
+function sharePeople() {
+    const people = [];
+    if (tracker) {
+        for (const friendId in tracker.friendsLocations) {
+            const friend = tracker.friendsLocations[friendId];
+            people.push({ color: friend.color, locations: friend.locations });
+        }
+        people.push({ color: tracker.color, locations: tracker.visitedLocations });
+    }
+    return people;
+}
+
+function applyShareDateFilter() {
+    if (!tracker) return;
+    const range = shareDateRange();
+    tracker._dateFilter = shareState.preset === 'all' ? null : range;
+    tracker.updateMask();
+    updateShareCount();
+}
+
+function updateShareCount() {
+    const el = document.getElementById('share-count');
+    if (!shareState.open || !tracker || !tracker.map || !shareState.box) { el.textContent = ''; return; }
+    const { x, y, w, h } = shareState.box;
+    const range = shareDateRange();
+    const scale = Math.pow(2, tracker.map.getZoom());
+    const ref = tracker.map.project(tracker.map.containerPointToLatLng(L.point(0, 0)), 0);
+    const baseX = -ref.x * scale, baseY = -ref.y * scale;
+    const center = tracker.map.getCenter();
+    const r = Math.abs(
+        tracker.map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
+        tracker.map.latLngToContainerPoint(center).y);
+    let n = 0;
+    for (const person of sharePeople()) {
+        for (const loc of person.locations) {
+            if (shareState.preset !== 'all') {
+                const t = loc.ts ? Date.parse(loc.ts) : NaN;
+                if (!(t >= range.from && t <= range.to)) continue;
+            }
+            tracker.projected0(loc);
+            const px = loc._px0 * scale + baseX;
+            const py = loc._py0 * scale + baseY;
+            if (px >= x - r && px <= x + w + r && py >= y - r && py <= y + h + r) n++;
+        }
+    }
+    el.textContent = `${n} circle${n === 1 ? '' : 's'}`;
+}
+
+function layoutShareBox() {
+    const boxEl = document.getElementById('share-box');
+    const b = shareState.box;
+    if (!b) return;
+    boxEl.style.left = b.x + 'px';
+    boxEl.style.top = b.y + 'px';
+    boxEl.style.width = b.w + 'px';
+    boxEl.style.height = b.h + 'px';
+}
+
+function clampShareBox() {
+    const b = shareState.box;
+    if (!b) return;
+    const bar = document.getElementById('share-bar');
+    const barTop = bar && shareState.open ? bar.getBoundingClientRect().top : window.innerHeight;
+    b.w = Math.max(140, Math.min(b.w, window.innerWidth - 16));
+    b.h = Math.max(100, Math.min(b.h, Math.max(100, barTop - 16)));
+    b.x = Math.max(8, Math.min(b.x, window.innerWidth - b.w - 8));
+    b.y = Math.max(8, Math.min(b.y, Math.max(8, barTop - b.h - 8)));
+    layoutShareBox();
+}
+
+function openSharePhoto() {
+    if (!tracker || !tracker.userId || recoveryPending) {
         if (window.openMapperAuth) window.openMapperAuth(false);
         return;
     }
-
-    const token = crypto.randomUUID();
-
-    let expiresAt = null;
-
-    if (expiryOption !== "never") {
-        expiresAt = new Date(Date.now() + Number(expiryOption) * 24 * 60 * 60 * 1000).toISOString();
+    shareState.open = true;
+    document.body.classList.add('share-mode');
+    document.getElementById('share-photo').classList.remove('hidden');
+    document.getElementById('share-status').textContent = '';
+    if (!shareState.box) {
+        // leave the zoom rail on the right clear of the box
+        const w = Math.min(window.innerWidth * 0.8, 540, window.innerWidth - 104);
+        const h = Math.min(window.innerHeight * 0.46, w * 1.05);
+        shareState.box = { x: Math.max(12, (window.innerWidth - 56 - w) / 2),
+            y: Math.max(16, window.innerHeight * 0.1), w, h };
     }
-
-    const { error } = await sb.from('share_links').insert({
-            token,
-            created_by: session.user.id,
-            shared_user_id: session.user.id,
-            expires_at: expiresAt
-        });
-
-    if (error) {
-        console.error(error);
-        alert("Failed to create share link");
-        return;
-    }
-
-    // resolve relative to this page so query strings, hashes and index.html don't break the link
-    const url = new URL('share.html', window.location.href.split(/[?#]/)[0].replace(/\/([^\/.]+)$/, '/$1/'));
-    url.searchParams.set('token', token);
-    const shareUrl = url.toString();
-
-    document.getElementById('share-link').value = shareUrl;
-
-    const canvas = document.getElementById("qr-code");
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    QRCode.toCanvas(canvas, shareUrl, function (error) {
-        if (error) console.error(error);
-    });
-
-    document.getElementById('share-modal').classList.remove('hidden');
+    clampShareBox();
+    applyShareDateFilter();
 }
 
-document.getElementById('share-map-btn').addEventListener('click', createShareLink);
+function closeSharePhoto() {
+    if (!shareState.open) return;
+    shareState.open = false;
+    document.body.classList.remove('share-mode');
+    document.getElementById('share-photo').classList.add('hidden');
+    document.getElementById('share-preview').classList.add('hidden');
+    if (shareState.previewUrl) URL.revokeObjectURL(shareState.previewUrl);
+    shareState.previewUrl = null;
+    shareState.blob = null;
+    shareState.file = null;
+    if (tracker) {
+        tracker._dateFilter = null;
+        tracker.updateMask();
+    }
+}
 
-document.getElementById('copy-share-link').addEventListener('click', async () => {
+document.getElementById('share-map-btn').addEventListener('click', openSharePhoto);
+document.getElementById('share-cancel').addEventListener('click', closeSharePhoto);
+window.addEventListener('resize', () => { if (shareState.open) clampShareBox(); });
 
-    const input = document.getElementById('share-link');
-    const button = document.getElementById('copy-share-label');
+// drag to move, corner handles to resize; the map behind the box still
+// pans/zooms because the overlay itself ignores pointer events
+(function initShareBoxDrag() {
+    const boxEl = document.getElementById('share-box');
+    let drag = null;
+    boxEl.addEventListener('pointerdown', (e) => {
+        if (!shareState.box) return;
+        const corner = e.target.dataset ? e.target.dataset.corner : null;
+        drag = { corner, startX: e.clientX, startY: e.clientY, box: { ...shareState.box } };
+        boxEl.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    boxEl.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        const b = { ...drag.box };
+        if (!drag.corner) {
+            b.x += dx; b.y += dy;
+        } else {
+            if (drag.corner.includes('e')) b.w += dx;
+            if (drag.corner.includes('s')) b.h += dy;
+            if (drag.corner.includes('w')) { b.x += dx; b.w -= dx; }
+            if (drag.corner.includes('n')) { b.y += dy; b.h -= dy; }
+            if (b.w < 140) { if (drag.corner.includes('w')) b.x -= 140 - b.w; b.w = 140; }
+            if (b.h < 100) { if (drag.corner.includes('n')) b.y -= 100 - b.h; b.h = 100; }
+        }
+        shareState.box = b;
+        clampShareBox();
+    });
+    const end = () => { if (drag) { drag = null; updateShareCount(); } };
+    boxEl.addEventListener('pointerup', end);
+    boxEl.addEventListener('pointercancel', end);
+    boxEl.addEventListener('keydown', (e) => {
+        const step = e.shiftKey ? 0 : 12;
+        const grow = e.shiftKey ? 12 : 0;
+        const b = shareState.box;
+        if (!b) return;
+        if (e.key === 'ArrowLeft') { b.x -= step; b.w -= grow; }
+        else if (e.key === 'ArrowRight') { b.x += step; b.w += grow; }
+        else if (e.key === 'ArrowUp') { b.y -= step; b.h -= grow; }
+        else if (e.key === 'ArrowDown') { b.y += step; b.h += grow; }
+        else return;
+        e.preventDefault();
+        clampShareBox();
+        updateShareCount();
+    });
+})();
 
+document.querySelectorAll('.share-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+        shareState.preset = btn.dataset.preset;
+        document.querySelectorAll('.share-preset').forEach(b =>
+            b.classList.toggle('active', b === btn));
+        document.getElementById('share-dates').classList.toggle(
+            'hidden', shareState.preset !== 'custom');
+        if (shareState.preset === 'custom') {
+            const from = document.getElementById('share-from');
+            const to = document.getElementById('share-to');
+            if (!from.value || !to.value) {
+                const iso = d => d.toISOString().slice(0, 10);
+                if (!to.value) to.value = iso(new Date());
+                if (!from.value) from.value = iso(new Date(Date.now() - 30 * 86400000));
+            }
+            clampShareBox();
+        }
+        applyShareDateFilter();
+    });
+});
+['share-from', 'share-to'].forEach(id =>
+    document.getElementById(id).addEventListener('change', applyShareDateFilter));
+
+// keep the circle count honest while panning/zooming behind the box
+setInterval(() => { if (shareState.open) updateShareCount(); }, 1200);
+
+function inviteText() {
+    const username = currentProfile && currentProfile.username;
+    const who = username ? ` as @${username}` : '';
+    const url = /^https?:$/.test(window.location.protocol)
+        ? ` ${window.location.origin}${window.location.pathname}` : '';
+    return `I'm on Mapper${who} — create an account and friend me to see where we've been!${url}`;
+}
+
+async function shareThroughMessages(statusEl) {
+    const text = inviteText();
+    if (navigator.share) {
+        try { await navigator.share({ title: 'Mapper', text }); return; }
+        catch (e) { if (e && e.name === 'AbortError') return; }
+    }
     try {
-        await navigator.clipboard.writeText(input.value);
-        button.textContent = "Copied!";
+        await navigator.clipboard.writeText(text);
+        statusEl.textContent = 'Message copied';
     } catch (e) {
-        // clipboard blocked: select the text so it can be copied manually
-        input.select();
-        button.textContent = "Press Ctrl+C";
+        statusEl.textContent = text;
+    }
+}
+document.getElementById('share-messages').addEventListener('click', () =>
+    shareThroughMessages(document.getElementById('share-status')));
+document.getElementById('share-preview-messages').addEventListener('click', () =>
+    shareThroughMessages(document.getElementById('share-preview-status')));
+
+// Render the boxed area: CORS tiles (OpenTopoMap sends ACAO: *) under
+// the same fog + coloured circles as the live map, date-filtered. If
+// tiles fail or taint the canvas, fall back to fog/circles on a paper
+// background so a photo always comes out.
+async function renderSharePhoto(withTiles = true) {
+    const map = tracker.map;
+    const { x, y, w, h } = shareState.box;
+    const zoom = Math.round(map.getZoom());
+    const nw = map.containerPointToLatLng(L.point(x, y));
+    const se = map.containerPointToLatLng(L.point(x + w, y + h));
+    const pNW = map.project(nw, zoom);
+    const pSE = map.project(se, zoom);
+    const outScale = Math.max(1, Math.min(3, 1200 / Math.max(w, h)));
+    const W = Math.round(w * outScale);
+    const H = Math.round(h * outScale);
+    const k = W / (pSE.x - pNW.x); // output px per map px at this zoom
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    // paper-map base (also the no-tiles fallback ground)
+    ctx.fillStyle = '#efe8d4';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(120, 110, 80, 0.18)';
+    ctx.lineWidth = 1;
+    const grid = 64 * outScale;
+    ctx.beginPath();
+    for (let gx = grid; gx < W; gx += grid) { ctx.moveTo(gx, 0); ctx.lineTo(gx, H); }
+    for (let gy = grid; gy < H; gy += grid) { ctx.moveTo(0, gy); ctx.lineTo(W, gy); }
+    ctx.stroke();
+
+    let tilesDrawn = 0;
+    if (withTiles) {
+        const n = Math.pow(2, zoom);
+        const tx0 = Math.floor(pNW.x / 256), tx1 = Math.floor((pSE.x - 1) / 256);
+        const ty0 = Math.max(0, Math.floor(pNW.y / 256));
+        const ty1 = Math.min(n - 1, Math.floor((pSE.y - 1) / 256));
+        const jobs = [];
+        for (let tx = tx0; tx <= tx1; tx++) {
+            for (let ty = ty0; ty <= ty1; ty++) {
+                const wrapped = ((tx % n) + n) % n;
+                const sub = 'abc'[Math.abs(tx + ty) % 3];
+                const url = `https://${sub}.tile.opentopomap.org/${zoom}/${wrapped}/${ty}.png`;
+                jobs.push(new Promise(resolve => {
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    const timer = setTimeout(() => resolve(null), 8000);
+                    img.onload = () => { clearTimeout(timer); resolve({ img, tx, ty }); };
+                    img.onerror = () => { clearTimeout(timer); resolve(null); };
+                    img.src = url;
+                }));
+            }
+        }
+        for (const tile of await Promise.all(jobs)) {
+            if (!tile) continue;
+            ctx.drawImage(tile.img,
+                (tile.tx * 256 - pNW.x) * k, (tile.ty * 256 - pNW.y) * k,
+                256 * k + 1, 256 * k + 1);
+            tilesDrawn++;
+        }
     }
 
-    setTimeout(() => {
-        button.textContent = "Copy link";
-    }, 1500);
-});
+    // fog + circles, date-filtered, decimated like the live mask
+    const range = shareDateRange();
+    const center = map.getCenter();
+    const pixelRadius = Math.max(1, Math.abs(
+        map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
+        map.latLngToContainerPoint(center).y)) * k;
+    const cell = Math.min(40, Math.max(2, pixelRadius * 0.7));
+    const scale0 = Math.pow(2, zoom);
+    const fog = document.createElement('canvas');
+    fog.width = W; fog.height = H;
+    const fctx = fog.getContext('2d');
+    fctx.fillStyle = 'rgba(13, 38, 26, 0.43)';
+    fctx.fillRect(0, 0, W, H);
 
-// native share sheet (phones) when available
-if (navigator.share) {
-    const nativeBtn = document.getElementById('native-share');
-    nativeBtn.classList.remove('hidden');
-    nativeBtn.addEventListener('click', async () => {
-        try {
-            await navigator.share({
-                title: 'My Mapper map',
-                text: 'See where I\'ve been on Mapper — create an account to friend me!',
-                url: document.getElementById('share-link').value
-            });
-        } catch (e) { /* user cancelled */ }
+    const hexToRgb = (hex) => {
+        const m = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex : '#ffffff';
+        return [parseInt(m.slice(1, 3), 16), parseInt(m.slice(3, 5), 16), parseInt(m.slice(5, 7), 16)];
+    };
+    const people = sharePeople().map(person => {
+        const pts = [];
+        const seen = new Set();
+        for (const loc of person.locations) {
+            if (shareState.preset !== 'all') {
+                const t = loc.ts ? Date.parse(loc.ts) : NaN;
+                if (!(t >= range.from && t <= range.to)) continue;
+            }
+            tracker.projected0(loc);
+            const px = (loc._px0 * scale0 - pNW.x) * k;
+            if (px < -pixelRadius || px > W + pixelRadius) continue;
+            const py = (loc._py0 * scale0 - pNW.y) * k;
+            if (py < -pixelRadius || py > H + pixelRadius) continue;
+            const key = Math.floor(px / cell) * 100000 + Math.floor(py / cell);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            pts.push(px, py);
+        }
+        return { color: person.color, pts };
     });
+    const drawPts = (c, pts) => {
+        c.beginPath();
+        for (let i = 0; i < pts.length; i += 2) {
+            c.moveTo(pts[i] + pixelRadius, pts[i + 1]);
+            c.arc(pts[i], pts[i + 1], pixelRadius, 0, Math.PI * 2);
+        }
+        c.fill();
+    };
+    fctx.globalCompositeOperation = 'destination-out';
+    fctx.fillStyle = 'rgba(0, 0, 0, 1)';
+    for (const person of people) drawPts(fctx, person.pts);
+    // flat colour tint per person (no double-darkening on overlap)
+    const tmp = document.createElement('canvas');
+    tmp.width = W; tmp.height = H;
+    const tctx = tmp.getContext('2d');
+    for (const person of people) {
+        if (!person.pts.length) continue;
+        const [r, g, b] = hexToRgb(person.color);
+        if (tracker.heatmapEnabled) {
+            fctx.globalCompositeOperation = 'source-over';
+            fctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.3)`;
+            drawPts(fctx, person.pts);
+        } else {
+            tctx.globalCompositeOperation = 'source-over';
+            tctx.clearRect(0, 0, W, H);
+            tctx.fillStyle = 'rgba(0,0,0,1)';
+            drawPts(tctx, person.pts);
+            tctx.globalCompositeOperation = 'source-in';
+            tctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.3)`;
+            tctx.fillRect(0, 0, W, H);
+            fctx.globalCompositeOperation = 'source-over';
+            fctx.drawImage(tmp, 0, 0);
+        }
+    }
+    ctx.drawImage(fog, 0, 0);
+
+    // caption + attribution
+    const username = currentProfile && currentProfile.username;
+    const caption = `Mapper${username ? ' · @' + username : ''}` +
+        (range.label ? ` · ${range.label}` : '');
+    const pad = Math.round(12 * outScale);
+    let capSize = Math.round(15 * outScale);
+    ctx.font = `650 ${capSize}px Inter, system-ui, sans-serif`;
+    while (ctx.measureText(caption).width > W - pad * 4 && capSize > 10) {
+        capSize -= 2;
+        ctx.font = `650 ${capSize}px Inter, system-ui, sans-serif`;
+    }
+    const tw = ctx.measureText(caption).width;
+    const pillH = Math.round(30 * outScale);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(pad, pad, tw + pad * 1.6, pillH, pillH / 2);
+    else ctx.rect(pad, pad, tw + pad * 1.6, pillH);
+    ctx.fill();
+    ctx.fillStyle = '#12291c';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(caption, pad * 1.8, pad + pillH / 2 + 1);
+    if (tilesDrawn > 0) {
+        const attr = '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)';
+        let attrSize = Math.round(10 * outScale);
+        ctx.font = `${attrSize}px Inter, system-ui, sans-serif`;
+        while (ctx.measureText(attr).width > W - pad * 2 && attrSize > 8) {
+            attrSize -= 1;
+            ctx.font = `${attrSize}px Inter, system-ui, sans-serif`;
+        }
+        const aw = ctx.measureText(attr).width;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.fillRect(W - aw - pad, H - Math.round(18 * outScale), aw + pad * 0.8, Math.round(18 * outScale));
+        ctx.fillStyle = '#33503f';
+        ctx.fillText(attr, W - aw - pad * 0.6, H - Math.round(9 * outScale));
+    }
+
+    const blob = await new Promise((resolve, reject) => {
+        try { canvas.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'); }
+        catch (e) { reject(e); }
+    });
+    return blob;
 }
 
-document.getElementById('close-share-modal').addEventListener('click', () => {
-
-        document.getElementById('share-modal').classList.add('hidden');
-});
-
-document.getElementById("share-modal").addEventListener("click", (e) => {
-    if (e.target.id === "share-modal") {
-        document.getElementById("share-modal").classList.add("hidden");
+document.getElementById('share-create').addEventListener('click', async () => {
+    const btn = document.getElementById('share-create');
+    const status = document.getElementById('share-status');
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    status.textContent = '';
+    try {
+        let blob;
+        try {
+            blob = await renderSharePhoto(true);
+        } catch (e) {
+            blob = await renderSharePhoto(false); // tainted/failed tiles: paper ground
+        }
+        shareState.blob = blob;
+        shareState.file = new File([blob], 'mapper-photo.png', { type: 'image/png' });
+        if (shareState.previewUrl) URL.revokeObjectURL(shareState.previewUrl);
+        shareState.previewUrl = URL.createObjectURL(blob);
+        document.getElementById('share-preview-img').src = shareState.previewUrl;
+        document.getElementById('share-preview-status').textContent = '';
+        document.getElementById('share-preview').classList.remove('hidden');
+    } catch (e) {
+        status.textContent = 'Could not create photo';
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Create photo';
     }
 });
 
-document.addEventListener("click", (e) => {
+document.getElementById('share-preview-close').addEventListener('click', () => {
+    document.getElementById('share-preview').classList.add('hidden');
+});
 
-    if (!document.getElementById("expiry-dropdown").contains(e.target)) {
-        options.classList.add("hidden");
+function saveShareImage() {
+    if (!shareState.blob) return;
+    const url = URL.createObjectURL(shareState.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mapper-photo.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    document.getElementById('share-preview-status').textContent = 'Saved';
+}
+document.getElementById('share-save').addEventListener('click', saveShareImage);
+
+document.getElementById('share-send').addEventListener('click', async () => {
+    if (!shareState.file) return;
+    const data = { files: [shareState.file], title: 'My Mapper map', text: inviteText() };
+    if (navigator.canShare && navigator.canShare(data)) {
+        try { await navigator.share(data); return; }
+        catch (e) { if (e && e.name === 'AbortError') return; }
     }
-
+    saveShareImage();
 });
 
 // Escape closes whichever modal is open
@@ -2559,7 +2932,11 @@ document.addEventListener('keydown', (e) => {
     ['profile-modal', 'add-friend-modal'].forEach(id => {
         document.getElementById(id).style.display = 'none';
     });
-    document.getElementById('share-modal').classList.add('hidden');
+    if (!document.getElementById('share-preview').classList.contains('hidden')) {
+        document.getElementById('share-preview').classList.add('hidden');
+        return;
+    }
+    if (shareState.open) { closeSharePhoto(); return; }
     const authScreen = document.getElementById('auth-screen');
     if (authScreen.style.display !== 'none' && getComputedStyle(authScreen).display !== 'none') {
         if (isRecovery && window.cancelMapperRecovery) window.cancelMapperRecovery();

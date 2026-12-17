@@ -52,7 +52,7 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 .hidden { display: none; }
-#add-friend-btn.hidden, #share-map-btn.hidden, #native-share.hidden,
+#add-friend-btn.hidden, #share-map-btn.hidden,
 #friend-request-badge.hidden, #profile-avatar.hidden, #modal-avatar-img.hidden { display: none; }
 
 .sr-only {
@@ -593,7 +593,7 @@ header p {
 }
 
 /* ---------- overlays + panels ---------- */
-#share-modal,
+#share-preview,
 #profile-modal,
 #add-friend-modal,
 #auth-screen {
@@ -620,8 +620,6 @@ header p {
     padding: 0;
     animation: none;
 }
-#share-modal { display: none; }
-#share-modal:not(.hidden) { display: flex; }
 #profile-modal.hidden, #add-friend-modal.hidden { display: none; }
 
 @keyframes mapper-fade { from { opacity: 0; } }
@@ -629,7 +627,7 @@ header p {
     from { opacity: 0; transform: translateY(10px) scale(0.985); }
 }
 
-#share-panel,
+#share-preview-panel,
 #profile-panel,
 #add-friend-panel,
 #auth-box {
@@ -651,7 +649,7 @@ header p {
 }
 #profile-panel { width: 380px; }
 
-#share-panel h2,
+#share-preview-panel h2,
 #add-friend-panel h2,
 #profile-panel h2 {
     font-size: 1.375rem;
@@ -661,7 +659,7 @@ header p {
     padding-right: 3rem;
 }
 
-#close-share-modal,
+#share-preview-close,
 #close-profile,
 #close-add-friend {
     position: absolute;
@@ -678,7 +676,7 @@ header p {
     align-items: center;
     justify-content: center;
 }
-#close-share-modal::before,
+#share-preview-close::before,
 #close-profile::before,
 #close-add-friend::before {
     content: "";
@@ -688,10 +686,10 @@ header p {
     background: var(--mint-softer);
     transition: background 0.15s ease;
 }
-#close-share-modal:hover::before,
+#share-preview-close:hover::before,
 #close-profile:hover::before,
 #close-add-friend:hover::before { background: var(--mint-soft); }
-#close-share-modal svg,
+#share-preview-close svg,
 #close-profile svg,
 #close-add-friend svg {
     width: 17px;
@@ -700,7 +698,6 @@ header p {
 }
 
 /* form fields */
-.share-field,
 .profile-field,
 .friend-field,
 .auth-field {
@@ -708,7 +705,6 @@ header p {
     flex-direction: column;
     gap: 0.4375rem;
 }
-.share-field label,
 .profile-field label,
 .friend-field label,
 .auth-field label {
@@ -720,8 +716,7 @@ header p {
 
 input[type="text"],
 input[type="email"],
-input[type="password"],
-#share-link {
+input[type="password"] {
     width: 100%;
     padding: 0 0.9375rem;
     min-height: 48px;
@@ -741,17 +736,9 @@ input:focus {
     background: #fff;
     box-shadow: var(--ring);
 }
-#share-link {
-    text-align: center;
-    font-size: var(--text-sm);
-    background: var(--mint-softer);
-    color: var(--ink-2);
-}
 
 /* primary form actions */
 #auth-submit,
-#copy-share-link,
-#native-share,
 #send-friend-request,
 .field-row button {
     background: var(--primary);
@@ -760,13 +747,9 @@ input:focus {
     box-shadow: 0 4px 14px rgba(29, 106, 67, 0.3);
 }
 #auth-submit:hover,
-#copy-share-link:hover,
-#native-share:hover,
 #send-friend-request:hover,
 .field-row button:hover { background: var(--primary-hover); }
 #auth-submit,
-#copy-share-link,
-#native-share,
 #send-friend-request {
     width: 100%;
     min-height: 50px;
@@ -915,72 +898,198 @@ input:focus {
     #auth-error { margin-bottom: 0; }
 }
 
-/* ---------- share panel ---------- */
-#share-description {
-    color: var(--muted);
-    font-size: var(--text-md);
-    line-height: 1.5;
-    margin-top: -0.5rem;
+/* ---------- share photo ---------- */
+/* Box over the live map; overlay ignores pointer events so the map
+   behind the box still pans/zooms. Dim comes from the box shadow. */
+#share-photo {
+    position: fixed;
+    inset: 0;
+    z-index: 1500;
+    pointer-events: none;
 }
-#qr-code {
-    display: block;
-    width: 212px;
-    height: 212px;
-    margin: 0.25rem auto;
-    border: 1px solid var(--border);
-    border-radius: 18px;
-    padding: 10px;
+#share-photo.hidden { display: none; }
+body.share-mode header,
+body.share-mode .info,
+body.share-mode #menu-btn { display: none !important; }
+/* zoom rail stays bright + tappable above the dim */
+body.share-mode .map-controls { z-index: 1600; top: calc(var(--chrome-inset) + env(safe-area-inset-top, 0px)); }
+#share-box {
+    position: absolute;
+    border: 2.5px solid #fff;
+    outline: 1.5px solid rgba(29, 106, 67, 0.65);
+    border-radius: 6px;
+    box-shadow: 0 0 0 9999px rgba(10, 32, 21, 0.45);
+    cursor: move;
+    pointer-events: auto;
+    touch-action: none;
+}
+#share-box:focus-visible { outline: 2.5px solid var(--primary); }
+.share-handle {
+    position: absolute;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
     background: #fff;
+    border: 2px solid var(--primary);
+    box-shadow: var(--shadow-control);
+    touch-action: none;
 }
-#expiry-dropdown { position: relative; }
-#expiry-selected {
-    padding: 0 0.9375rem;
-    min-height: 48px;
+.share-handle[data-corner="nw"] { left: -15px; top: -15px; cursor: nwse-resize; }
+.share-handle[data-corner="ne"] { right: -15px; top: -15px; cursor: nesw-resize; }
+.share-handle[data-corner="sw"] { left: -15px; bottom: -15px; cursor: nesw-resize; }
+.share-handle[data-corner="se"] { right: -15px; bottom: -15px; cursor: nwse-resize; }
+
+#share-bar {
+    position: absolute;
+    left: var(--chrome-inset);
+    right: var(--chrome-inset);
+    bottom: calc(var(--chrome-inset) + env(safe-area-inset-bottom, 0px));
+    max-width: 560px;
+    margin: 0 auto;
+    background: var(--glass);
+    backdrop-filter: blur(18px) saturate(1.5);
+    -webkit-backdrop-filter: blur(18px) saturate(1.5);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-float);
+    padding: 0.875rem 1rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    pointer-events: auto;
+    animation: mapper-pop 0.2s ease;
+}
+.share-bar-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+.share-bar-head h2 {
+    font-size: 1.125rem;
+    font-weight: 720;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    margin-right: auto;
+}
+#share-count {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+}
+#share-cancel {
+    background: transparent;
+    color: var(--primary);
+    min-height: 44px;
+    padding: 0 0.5rem;
+    font-weight: 650;
+}
+#share-cancel:hover { background: var(--mint-softer); transform: none; }
+
+#share-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+}
+.share-preset {
+    flex: none;
+    min-height: 40px;
+    padding: 0 0.875rem;
+    background: #fff;
+    color: var(--ink-2);
+    border: 1.5px solid var(--border);
+    font-size: var(--text-sm);
+    font-weight: 600;
+}
+.share-preset:hover { border-color: var(--primary); transform: none; }
+.share-preset.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+}
+#share-dates {
+    display: flex;
+    gap: 0.625rem;
+}
+#share-dates.hidden { display: none; }
+#share-dates label {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: var(--text-sm);
+    font-weight: 650;
+    color: var(--ink-2);
+}
+#share-dates input[type="date"] {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 0.625rem;
     border: 1.5px solid var(--border);
     border-radius: var(--radius-md);
     background: #fbfdfb;
-    cursor: pointer;
     color: var(--ink);
-    font-size: 1rem;
-    font-weight: 550;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-#expiry-selected:hover { border-color: var(--primary); }
-#expiry-selected:focus-visible { outline: none; border-color: var(--primary); box-shadow: var(--ring); }
-#expiry-arrow {
-    width: 18px;
-    height: 18px;
-    color: var(--muted);
-    flex: none;
-}
-#expiry-options {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: calc(100% + 6px);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-float);
-    overflow: hidden;
-    z-index: 100;
-    padding: 0.375rem;
-}
-.expiry-option {
-    color: var(--ink);
-    padding: 0.75rem;
-    min-height: 44px;
-    display: flex;
-    align-items: center;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
+    font: inherit;
     font-size: var(--text-md);
-    font-weight: 550;
 }
-.expiry-option:hover { background: var(--primary-soft); }
+#share-dates input[type="date"]:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: var(--ring);
+}
+#share-status, #share-preview-status {
+    font-size: var(--text-sm);
+    font-weight: 550;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+#share-status:empty, #share-preview-status:empty { display: none; }
+
+.share-actions {
+    display: flex;
+    gap: 0.625rem;
+}
+.share-actions button {
+    flex: 1;
+    min-height: 50px;
+    border-radius: var(--radius-md);
+    font-size: var(--text-md);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0.75rem;
+}
+#share-create, #share-send {
+    background: var(--primary);
+    color: #fff;
+    font-weight: 650;
+    box-shadow: 0 4px 14px rgba(29, 106, 67, 0.3);
+}
+#share-create:hover, #share-send:hover { background: var(--primary-hover); }
+#share-messages, #share-preview-messages, #share-save {
+    background: var(--mint-soft);
+    color: var(--primary);
+    font-weight: 650;
+}
+#share-messages:hover, #share-preview-messages:hover, #share-save:hover { background: #d9eddf; }
+#share-messages { font-size: var(--text-sm); white-space: nowrap; }
+#share-preview-messages {
+    width: 100%;
+    min-height: 50px;
+    border-radius: var(--radius-md);
+    font-size: var(--text-md);
+}
+#share-preview { z-index: 2100; }
+#share-preview.hidden { display: none; }
+#share-preview-panel { width: 440px; }
+#share-preview-img {
+    width: 100%;
+    max-height: 52dvh;
+    object-fit: contain;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: #efe8d4;
+}
 
 /* ---------- profile ---------- */
 #avatar-section {
@@ -1032,12 +1141,6 @@ input:focus {
     background: #fbfdfb;
     cursor: pointer;
 }
-#native-share {
-    background: var(--mint-soft);
-    color: var(--primary);
-    box-shadow: none;
-}
-#native-share:hover { background: #d9eddf; }
 .field-row button { flex: none; }
 
 .field-row input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
@@ -1534,8 +1637,8 @@ input:focus {
 @media (prefers-reduced-motion: reduce) {
     .spinner { animation-duration: 2.4s; }
     .location-pointer-pulse { animation: none; opacity: 0; }
-    #share-modal, #profile-modal, #add-friend-modal, #auth-screen,
-    #share-panel, #profile-panel, #add-friend-panel, #auth-box,
+    #share-preview, #profile-modal, #add-friend-modal, #auth-screen,
+    #share-preview-panel, #profile-panel, #add-friend-panel, #auth-box,
     .menu-dropdown { animation: none; }
     button, .circular-menu { transition: none; }
 }
@@ -1576,11 +1679,11 @@ input:focus {
     body:not(.share-page) #map .leaflet-bottom { bottom: 84px; }
 
     /* panels become bottom sheets */
-    #share-modal, #profile-modal, #add-friend-modal {
+    #share-preview, #profile-modal, #add-friend-modal {
         align-items: flex-end;
         padding: 0;
     }
-    #share-panel, #profile-panel, #add-friend-panel {
+    #share-preview-panel, #profile-panel, #add-friend-panel {
         width: 100%;
         max-height: 92dvh;
         border-radius: var(--radius-xl) var(--radius-xl) 0 0;

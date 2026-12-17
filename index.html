@@ -206,40 +206,50 @@
         </div>
     </div>
 
-    <!-- share -->
-    <div id="share-modal" class="hidden">
-        <div id="share-panel">
-            <button id="close-share-modal" aria-label="Close share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-
-            <h2>Share your map</h2>
-
-            <p id="share-description">
-                Anyone with this link can view your live location until the link expires.
-            </p>
-
-            <div class="share-field">
-                <label id="expiry-label">Link expires</label>
-
-                <div id="expiry-dropdown">
-                    <div id="expiry-selected" role="button" tabindex="0" aria-haspopup="listbox" aria-labelledby="expiry-label">
-                        <span id="expiry-selected-text">7 Days</span>
-                        <svg id="expiry-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                    </div>
-
-                    <div id="expiry-options" class="hidden" role="listbox">
-                        <div class="expiry-option" data-days="1" role="option">1 Day</div>
-                        <div class="expiry-option" data-days="7" role="option">7 Days</div>
-                        <div class="expiry-option" data-days="never" role="option">Never</div>
-                    </div>
-                </div>
+    <!-- share photo -->
+    <div id="share-photo" class="hidden">
+        <div id="share-box" tabindex="0" role="group" aria-label="Photo area">
+            <span class="share-handle" data-corner="nw" aria-hidden="true"></span>
+            <span class="share-handle" data-corner="ne" aria-hidden="true"></span>
+            <span class="share-handle" data-corner="sw" aria-hidden="true"></span>
+            <span class="share-handle" data-corner="se" aria-hidden="true"></span>
+        </div>
+        <div id="share-bar">
+            <div class="share-bar-head">
+                <h2>Share photo</h2>
+                <span id="share-count"></span>
+                <button type="button" id="share-cancel">Cancel</button>
             </div>
+            <div id="share-presets" role="group" aria-label="Date range">
+                <button type="button" class="share-preset active" data-preset="all">All time</button>
+                <button type="button" class="share-preset" data-preset="today">Today</button>
+                <button type="button" class="share-preset" data-preset="week">Last 7 days</button>
+                <button type="button" class="share-preset" data-preset="month">Last 30 days</button>
+                <button type="button" class="share-preset" data-preset="custom">Custom</button>
+            </div>
+            <div id="share-dates" class="hidden">
+                <label>From <input type="date" id="share-from"></label>
+                <label>To <input type="date" id="share-to"></label>
+            </div>
+            <p id="share-status" role="status"></p>
+            <div class="share-actions">
+                <button type="button" id="share-messages">Share through messages</button>
+                <button type="button" id="share-create">Create photo</button>
+            </div>
+        </div>
+    </div>
 
-            <canvas id="qr-code"></canvas>
-
-            <input id="share-link" readonly aria-label="Share link">
-
-            <button id="copy-share-link"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span id="copy-share-label">Copy link</span></button>
-            <button id="native-share" class="hidden">Share…</button>
+    <div id="share-preview" class="hidden">
+        <div id="share-preview-panel">
+            <button id="share-preview-close" aria-label="Back to photo area"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            <h2>Share photo</h2>
+            <img id="share-preview-img" alt="Map photo">
+            <p id="share-preview-status" role="status"></p>
+            <div class="share-actions">
+                <button type="button" id="share-save">Save image</button>
+                <button type="button" id="share-send">Share photo</button>
+            </div>
+            <button type="button" id="share-preview-messages">Share through messages</button>
         </div>
     </div>
 
@@ -350,7 +360,6 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
     <script src="app.js"></script>
     <div id="friend-tooltip"></div>
     <script>

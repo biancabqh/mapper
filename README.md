@@ -56,7 +56,7 @@ If you have any suggestions for what to add feel free to tell me :D
 *New features:*
 - change icons into ppl's profile pictures - show friend current location on map
 - add notes at a place
-- share your map - unique link + qr code
+- [x] share your map - photo of a chosen map area (drag/resize box, date range), no link/QR
 - display everyone's circles - show this if not allowed location - acc this might be too laggy
 - option to add past locations through writing the name in a textbox and it colours out that location
 - favourite place, puts a star there
@@ -132,4 +132,4 @@ Notes:
   dropped before saving. Saving a bubble over already-saved points asks
   before removing them. Bubbles are stored per user in localStorage on
   that device only (no database table), so they don't sync between
-  devices and are never shown to friends or on share links.
+  devices and are never shown to friends or in share photos.
