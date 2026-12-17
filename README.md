@@ -133,3 +133,59 @@ Notes:
   before removing them. Bubbles are stored per user in localStorage on
   that device only (no database table), so they don't sync between
   devices and are never shown to friends or in share photos.
+
+## Notes, feed, messages (local-only) + schema v2
+
+Notes at places (tap your circle, long-press, place search, or
+Places → Notes), the Feed tab, and Messages (including dot reactions
+landing in the friend's thread) currently store everything in
+localStorage on that device only — they do not sync or reach friends
+yet. Photos are downscaled before saving; videos are capped at
+2.5 MB for the same reason.
+
+`supabase/schema-v2.sql` is the database side that unlocks syncing
+all of it. To run it:
+
+1. Open your Supabase project → **SQL Editor** → **New query**.
+2. Paste the whole of `supabase/schema-v2.sql` and press **Run**.
+   It is idempotent — running it again is safe, and it does not
+   change the existing tables (`profiles`, `friends`,
+   `friend_requests`, `visited_locations`, `share_links`) or the
+   `avatars` bucket.
+3. Check **Storage**: the script creates two private buckets,
+   `note-media` and `feed-media`. If they are missing (some projects
+   block bucket creation from SQL), create them by hand —
+   **Storage → New bucket**, name `note-media`, **Public bucket
+   off**; repeat for `feed-media` — then run the SQL file once more
+   so the storage policies attach.
+4. Check **Table Editor**: you should see the new tables listed
+   below, each with RLS enabled.
+
+What each part unlocks once the app is wired to it:
+
+- `notes`, `note_tags`, `note_visible_to`, `note_media` +
+  `note-media` bucket — notes sync across devices and are visible
+  per their setting (private / friends / select friends), with
+  tagged friends and photo/video attachments.
+- `feed_posts`, `feed_post_tags`, `feed_comments`, `feed_likes` +
+  `feed-media` bucket — the feed shows friends' posts, with likes
+  and comments from real accounts.
+- `messages` — message threads actually deliver between friends
+  (text and dot-reaction messages), with read receipts (`read_at`).
+- `dot_reactions` — circle likes/reactions reach the circle's owner.
+- `sharing_settings` — per-friend sharing choices sync and can be
+  read by the friend they apply to.
+- `saved_places` — favourites and want-to-go sync across devices.
+- `privacy_bubbles` — privacy bubbles sync across devices (still
+  only ever readable by their owner).
+- `invites`, `perk_unlocks`, `redeem_invite(code)` — invite codes,
+  and the inviter unlocks the `invite_accepted` perk when a code is
+  redeemed. Perk rows can only be granted by that function, not by
+  clients directly.
+- `game_sessions`, `game_participants`, `game_captures` — games
+  (lobby/active/finished, participants with scores, territory
+  captures) between friends.
+
+Running the SQL alone does not change what the app does today — the
+local-only features keep working as-is until a follow-up wires them
+to these tables.

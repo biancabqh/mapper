@@ -230,6 +230,10 @@
                 <div id="want-to-go-list" class="places-list"></div>
                 <p id="want-to-go-empty" class="places-empty">No want-to-go places yet</p>
                 <button type="button" id="add-want-to-go-on-map" class="places-add-btn">Add want-to-go on map</button>
+                <h3 class="places-heading">Notes</h3>
+                <div id="notes-list" class="places-list"></div>
+                <p id="notes-empty" class="places-empty">No notes yet</p>
+                <button type="button" id="add-note-btn" class="places-add-btn">Add note</button>
             </div>
 
             <div id="place-mode-banner" class="hidden" role="status">
@@ -241,6 +245,7 @@
                 <button type="button" id="map-place-visited" role="menuitem">Add visited</button>
                 <button type="button" id="map-place-favourite" role="menuitem">Favourite</button>
                 <button type="button" id="map-place-want" role="menuitem">Want to go</button>
+                <button type="button" id="map-place-note" role="menuitem">Add note</button>
                 <button type="button" id="map-place-cancel" role="menuitem">Cancel</button>
             </div>
 
@@ -259,6 +264,10 @@
                     <button type="button" class="dot-reaction" data-reaction="wow" aria-pressed="false" aria-label="Wow"><span class="dot-reaction-symbol" aria-hidden="true">😮</span><span class="dot-reaction-count"></span></button>
                     <button type="button" class="dot-reaction" data-reaction="clap" aria-pressed="false" aria-label="Clap"><span class="dot-reaction-symbol" aria-hidden="true">👏</span><span class="dot-reaction-count"></span></button>
                 </div>
+                <div class="dot-card-actions">
+                    <button type="button" id="dot-card-note">Add note</button>
+                    <button type="button" id="dot-card-message">Message</button>
+                </div>
             </div>
 
             <div id="friend-toast" class="hidden" role="status">
@@ -270,6 +279,154 @@
             <div class="info" id="location-info" role="button" tabindex="0" aria-label="Show my location">
                 <span class="info-pin" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
                 <p><span class="info-label">Current location</span><span id="coords">Tap to show your location</span></p>
+            </div>
+
+            <section id="feed-screen" class="tab-screen hidden" aria-label="Feed">
+                <div class="tab-screen-inner">
+                    <div class="tab-screen-head">
+                        <h2>Feed</h2>
+                        <button type="button" id="feed-new-post">New post</button>
+                    </div>
+                    <div id="feed-list"></div>
+                    <p id="feed-empty" class="tab-empty">No posts yet</p>
+                </div>
+            </section>
+
+            <section id="messages-screen" class="tab-screen hidden" aria-label="Messages">
+                <div class="tab-screen-inner">
+                    <div class="tab-screen-head"><h2>Messages</h2></div>
+                    <div id="messages-list"></div>
+                    <p id="messages-empty" class="tab-empty">No friends yet</p>
+                </div>
+            </section>
+
+            <section id="thread-screen" class="tab-screen hidden" aria-label="Conversation">
+                <div class="thread-inner">
+                    <div class="thread-head">
+                        <button type="button" id="thread-back" aria-label="Back to messages"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+                        <span id="thread-avatar" aria-hidden="true"></span>
+                        <span id="thread-name"></span>
+                    </div>
+                    <div id="thread-messages"></div>
+                    <p id="thread-empty" class="tab-empty">No messages yet</p>
+                    <form id="thread-composer">
+                        <label class="sr-only" for="thread-input">Message</label>
+                        <input type="text" id="thread-input" placeholder="Message" autocomplete="off" />
+                        <button type="submit" id="thread-send">Send</button>
+                    </form>
+                </div>
+            </section>
+
+            <nav id="tab-bar" aria-label="Main">
+                <button type="button" class="tab-bar-btn active" data-tab="map" aria-label="Map"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>Map</span></button>
+                <button type="button" class="tab-bar-btn" data-tab="feed" aria-label="Feed"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L6 21"/></svg><span>Feed</span></button>
+                <button type="button" class="tab-bar-btn" data-tab="messages" aria-label="Messages"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Messages</span></button>
+            </nav>
+        </div>
+    </div>
+
+    <!-- note editor -->
+    <div id="note-editor" class="sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="note-editor-title">
+        <div class="sheet-panel">
+            <div class="sheet-head">
+                <h2 id="note-editor-title">Add note</h2>
+                <button type="button" class="sheet-close" id="note-editor-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+            <div class="sheet-field">
+                <label for="note-place">Place</label>
+                <input type="text" id="note-place" autocomplete="off" />
+            </div>
+            <div class="sheet-field">
+                <label for="note-text">Note</label>
+                <textarea id="note-text" rows="4" placeholder="Write a note"></textarea>
+            </div>
+            <div class="sheet-field">
+                <span class="sheet-label">Photo / video</span>
+                <div id="note-media-preview" class="media-preview hidden"></div>
+                <div class="media-actions">
+                    <label class="media-attach" for="note-media-input">Attach</label>
+                    <input type="file" id="note-media-input" accept="image/*,video/*" class="hidden" />
+                    <button type="button" id="note-media-remove" class="media-remove hidden">Remove</button>
+                </div>
+            </div>
+            <div class="sheet-field">
+                <span class="sheet-label">Tag friends</span>
+                <div id="note-tags" class="friend-picker"></div>
+                <p id="note-tags-empty" class="picker-empty">No friends yet</p>
+            </div>
+            <div class="sheet-field">
+                <span class="sheet-label">Visibility</span>
+                <div class="segmented" role="group" aria-label="Visibility" id="note-visibility">
+                    <button type="button" data-visibility="private">Private</button>
+                    <button type="button" data-visibility="friends">Friends</button>
+                    <button type="button" data-visibility="select">Select friends</button>
+                </div>
+                <div id="note-visible-to" class="friend-picker hidden"></div>
+            </div>
+            <p id="note-editor-status" class="sheet-status" role="status"></p>
+            <div class="sheet-actions">
+                <button type="button" id="note-delete" class="sheet-danger hidden">Delete</button>
+                <button type="button" id="note-cancel">Cancel</button>
+                <button type="button" id="note-save" class="sheet-primary">Save note</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- note view -->
+    <div id="note-view" class="sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="note-view-place">
+        <div class="sheet-panel">
+            <div class="sheet-head">
+                <div class="note-view-title">
+                    <h2 id="note-view-place"></h2>
+                    <span id="note-view-date"></span>
+                </div>
+                <button type="button" class="sheet-close" id="note-view-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+            <div id="note-view-media" class="media-preview hidden"></div>
+            <p id="note-view-text"></p>
+            <p id="note-view-tags" class="note-view-meta"></p>
+            <p id="note-view-visibility" class="note-view-meta"></p>
+            <div class="sheet-actions">
+                <button type="button" id="note-view-delete" class="sheet-danger">Delete</button>
+                <button type="button" id="note-view-map">View on map</button>
+                <button type="button" id="note-view-edit" class="sheet-primary">Edit</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- new feed post -->
+    <div id="post-composer" class="sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="post-composer-title">
+        <div class="sheet-panel">
+            <div class="sheet-head">
+                <h2 id="post-composer-title">New post</h2>
+                <button type="button" class="sheet-close" id="post-composer-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+            <div class="sheet-field">
+                <span class="sheet-label">Photo / video</span>
+                <div id="post-media-preview" class="media-preview hidden"></div>
+                <div class="media-actions">
+                    <label class="media-attach" for="post-media-input">Attach</label>
+                    <input type="file" id="post-media-input" accept="image/*,video/*" class="hidden" />
+                    <button type="button" id="post-media-remove" class="media-remove hidden">Remove</button>
+                </div>
+            </div>
+            <div class="sheet-field">
+                <label for="post-caption">Caption</label>
+                <textarea id="post-caption" rows="3" placeholder="Write a caption"></textarea>
+            </div>
+            <div class="sheet-field">
+                <label for="post-place">Place</label>
+                <select id="post-place"></select>
+            </div>
+            <div class="sheet-field">
+                <span class="sheet-label">Tag friends</span>
+                <div id="post-tags" class="friend-picker"></div>
+                <p id="post-tags-empty" class="picker-empty">No friends yet</p>
+            </div>
+            <p id="post-composer-status" class="sheet-status" role="status"></p>
+            <div class="sheet-actions">
+                <button type="button" id="post-cancel">Cancel</button>
+                <button type="button" id="post-save" class="sheet-primary">Post</button>
             </div>
         </div>
     </div>

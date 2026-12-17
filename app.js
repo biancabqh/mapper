@@ -157,6 +157,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateProfileButton(currentProfile);
         tracker.renderPlaces();
+        refreshLocalSurfaces();
         startFriendRequestPolling();
         tracker.startTracking();
         tracker.startBackgroundTracking();
@@ -837,6 +838,7 @@ class MapTracker {
         this.editingBubble = null; // draft {id|null, name, lat, lng, radius}
         this.friendIconLayer = null;
         this.placeLayer = null;
+        this.noteLayer = null;
         this.placeMode = null; // 'favourites' | 'wantToGo' while tap-to-add is armed
         this._mapPlaceLatLng = null;
         this._draftCircle = null;
@@ -893,6 +895,8 @@ class MapTracker {
             this.bubbleLayer = L.layerGroup().addTo(this.map);
             this.renderPrivacyBubbles();
             this.placeLayer = L.layerGroup().addTo(this.map);
+            this.noteLayer = L.layerGroup().addTo(this.map);
+            renderNoteMarkers();
             this.friendIconLayer = L.layerGroup().addTo(this.map);
             this.renderPlaces();
             this.renderFriendIcons();
@@ -919,6 +923,13 @@ class MapTracker {
                     if (hit) { openDotCard(hit); return; }
                 }
                 closeDotCard();
+                if (this.userId) {
+                    const near = nearestNote(e.latlng.lat, e.latlng.lng, 150);
+                    if (near) { openNoteView(near.id); return; }
+                    const own = this.findOwnDotAt(e.containerPoint);
+                    if (own) openNoteEditor({ lat: own.lat, lng: own.lng,
+                        placeName: formatCoords(own.lat, own.lng) });
+                }
             });
             // Long-press / right-click: add a place at that spot.
             this.map.on('contextmenu', (e) => {
@@ -1803,6 +1814,34 @@ class MapTracker {
                     best = { friendId, username: friend.username, color: friend.color,
                         avatar_url: friend.avatar_url, lat: ll.lat, lng: ll.lng, ts: loc.ts };
                 }
+            }
+        }
+        return best;
+    }
+
+    // Nearest own circle centre to a container point, for tap-to-note.
+    findOwnDotAt(point) {
+        if (!this.map || !point || !this.visitedLocations.length) return null;
+        const center = this.map.getCenter();
+        const pixelRadius = Math.abs(
+            this.map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
+            this.map.latLngToContainerPoint(center).y);
+        const threshold = Math.max(24, Math.min(pixelRadius, 90));
+        const scale = Math.pow(2, this.map.getZoom());
+        const ref = this.map.project(this.map.containerPointToLatLng(L.point(0, 0)), 0);
+        const baseX = -ref.x * scale, baseY = -ref.y * scale;
+        let best = null, bestDist = threshold;
+        for (const loc of this.visitedLocations) {
+            this.projected0(loc);
+            const dx = loc._px0 * scale + baseX - point.x;
+            if (dx > bestDist || dx < -bestDist) continue;
+            const dy = loc._py0 * scale + baseY - point.y;
+            if (dy > bestDist || dy < -bestDist) continue;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist <= bestDist) {
+                const ll = loc.latlng || loc;
+                bestDist = dist;
+                best = { lat: ll.lat, lng: ll.lng, ts: loc.ts };
             }
         }
         return best;
@@ -2763,7 +2802,17 @@ async function searchPlaces(query) {
                 if (tracker) tracker.addPlace('wantToGo', result.name, result.lat, result.lng);
                 status.textContent = `Saved to Want to go: ${result.name}`;
             });
-            actions.append(favBtn, wantBtn);
+            const noteBtn = document.createElement('button');
+            noteBtn.type = 'button';
+            noteBtn.className = 'place-note-btn';
+            noteBtn.innerHTML = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+            noteBtn.title = 'Add note';
+            noteBtn.setAttribute('aria-label', `Add note at ${result.name}`);
+            noteBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                openNoteEditor({ lat: result.lat, lng: result.lng, placeName: result.name });
+            });
+            actions.append(favBtn, wantBtn, noteBtn);
             row.append(name, actions);
             const addVisited = () => {
                 if (!tracker) return;
@@ -2837,6 +2886,11 @@ function mapPlaceAction(kind) {
 document.getElementById('map-place-visited').addEventListener('click', () => mapPlaceAction('visited'));
 document.getElementById('map-place-favourite').addEventListener('click', () => mapPlaceAction('favourites'));
 document.getElementById('map-place-want').addEventListener('click', () => mapPlaceAction('wantToGo'));
+document.getElementById('map-place-note').addEventListener('click', () => {
+    const ll = tracker && tracker._mapPlaceLatLng;
+    hideMapPlaceMenu();
+    if (ll) openNoteEditor({ lat: ll.lat, lng: ll.lng, placeName: formatCoords(ll.lat, ll.lng) });
+});
 document.getElementById('map-place-cancel').addEventListener('click', hideMapPlaceMenu);
 
 // confirmation dialog (promise-based, replaces native confirm)
@@ -3335,6 +3389,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
         if (window.setMapperChrome) window.setMapperChrome(true);
         updateProfileButton(currentProfile);
         if (tracker) tracker.renderPlaces();
+        refreshLocalSurfaces();
         startFriendRequestPolling();
         if (tracker) {
             tracker.startTracking();
@@ -3370,6 +3425,7 @@ sb.auth.onAuthStateChange(async (event, session) => {
 
         _lastSignedInUserId = null;
         currentProfile = null;
+        refreshLocalSurfaces();
         resetSignedOutUi();
         updateProfileButton(null);
     }
@@ -3890,6 +3946,9 @@ document.addEventListener('keydown', (e) => {
     }
     hideMapPlaceMenu();
     closeDotCard();
+    closeNoteEditor();
+    closeNoteView();
+    closePostComposer();
     closePlaceSearch();
     closePlacesPanel();
     hideFriendToast();
@@ -3923,3 +3982,844 @@ document.addEventListener('keydown', (e) => {
 document.getElementById('friend-username').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') document.getElementById('send-friend-request').click();
 });
+
+// ---- notes, feed, messages (local-only) ------------------------------
+// Stored per user in localStorage on this device only. Nothing here
+// syncs or reaches friends until the schema-v2 SQL round wires the
+// same shapes to Supabase (notes / feed_posts / messages tables).
+function localUserId() {
+    return (currentProfile && currentProfile.id) || (tracker && tracker.userId) || null;
+}
+function localKey(kind) {
+    const id = localUserId();
+    return id ? `mapper-${kind}:${id}` : null;
+}
+function loadLocal(kind, fallback) {
+    const key = localKey(kind);
+    if (!key) return fallback;
+    try {
+        const raw = JSON.parse(localStorage.getItem(key) || 'null');
+        return raw === null || raw === undefined ? fallback : raw;
+    } catch (e) { return fallback; }
+}
+function saveLocal(kind, value) {
+    const key = localKey(kind);
+    if (!key) return false;
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch (e) { return false; } // quota / storage unavailable
+}
+function localId() {
+    return crypto.randomUUID ? crypto.randomUUID()
+        : Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+function loadNotes() {
+    const list = loadLocal('notes', []);
+    return (Array.isArray(list) ? list : [])
+        .filter(n => n && n.id && Number.isFinite(n.lat) && Number.isFinite(n.lng));
+}
+function loadFeedPosts() {
+    const list = loadLocal('feed', []);
+    return (Array.isArray(list) ? list : []).filter(post => post && post.id);
+}
+function loadMessages() {
+    const all = loadLocal('messages', {});
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+}
+function nearestNote(lat, lng, maxMeters) {
+    let best = null, bestDist = maxMeters;
+    for (const note of loadNotes()) {
+        const d = MapTracker.distanceMeters(lat, lng, note.lat, note.lng);
+        if (d <= bestDist) { bestDist = d; best = note; }
+    }
+    return best;
+}
+
+// friends (normalised + cached for pickers / messages)
+let _friendsCache = { userId: null, list: null, promise: null };
+async function getFriends() {
+    if (!currentProfile) return [];
+    const forUser = currentProfile.id;
+    if (_friendsCache.userId === forUser && _friendsCache.list) return _friendsCache.list;
+    if (_friendsCache.userId === forUser && _friendsCache.promise) return _friendsCache.promise;
+    const promise = loadFriends(forUser).then(friendships => {
+        const list = friendships.map(f => {
+            const mine = f.user_id_1 === forUser;
+            const info = (mine ? f.friend2 : f.friend1) || {};
+            return { id: mine ? f.user_id_2 : f.user_id_1,
+                username: info.username || 'Friend',
+                color: info.color || null, avatar_url: info.avatar_url || null };
+        });
+        if (currentProfile && currentProfile.id === forUser) {
+            _friendsCache = { userId: forUser, list, promise: null };
+        }
+        return list;
+    });
+    _friendsCache = { userId: forUser, list: null, promise };
+    return promise;
+}
+
+// media attach: images downscaled + recompressed, video capped small
+// because localStorage holds the data URL on this device.
+const VIDEO_MAX_BYTES = 2.5 * 1024 * 1024;
+const IMAGE_MAX_CHARS = 1800000;
+async function readMediaFile(file) {
+    if (!file) return null;
+    if (file.type.startsWith('video/')) {
+        if (file.size > VIDEO_MAX_BYTES) {
+            throw new Error('Video too large — max 2.5 MB');
+        }
+        const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('Could not read video'));
+            reader.readAsDataURL(file);
+        });
+        return { kind: 'video', dataUrl, name: file.name || 'video' };
+    }
+    if (file.type.startsWith('image/')) {
+        const url = URL.createObjectURL(file);
+        try {
+            const img = await new Promise((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = () => reject(new Error('Could not read photo'));
+                el.src = url;
+            });
+            const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight, 1));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            if (dataUrl.length > IMAGE_MAX_CHARS) dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+            if (dataUrl.length > IMAGE_MAX_CHARS) throw new Error('Photo too large');
+            return { kind: 'image', dataUrl, name: file.name || 'photo' };
+        } finally { URL.revokeObjectURL(url); }
+    }
+    throw new Error('Photo or video only');
+}
+function renderMediaPreview(el, media) {
+    el.innerHTML = '';
+    el.classList.toggle('hidden', !media);
+    if (!media) return;
+    if (media.kind === 'video') {
+        const video = document.createElement('video');
+        video.src = media.dataUrl;
+        video.controls = true;
+        video.playsInline = true;
+        el.appendChild(video);
+    } else {
+        const img = document.createElement('img');
+        img.src = media.dataUrl;
+        img.alt = '';
+        el.appendChild(img);
+    }
+}
+function wireMediaPicker(inputId, previewId, removeId, statusId, state) {
+    const input = document.getElementById(inputId);
+    const preview = document.getElementById(previewId);
+    const remove = document.getElementById(removeId);
+    const status = document.getElementById(statusId);
+    const sync = () => {
+        renderMediaPreview(preview, state.media);
+        remove.classList.toggle('hidden', !state.media);
+    };
+    input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (!file) return;
+        status.textContent = '';
+        try {
+            state.media = await readMediaFile(file);
+            sync();
+        } catch (e) {
+            status.textContent = e.message || 'Could not attach';
+        }
+    });
+    remove.addEventListener('click', () => { state.media = null; sync(); });
+    return sync;
+}
+function renderFriendPicker(el, emptyEl, friends, selected) {
+    el.innerHTML = '';
+    if (emptyEl) emptyEl.style.display = friends.length ? 'none' : '';
+    for (const friend of friends) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'friend-chip' + (selected.has(friend.id) ? ' active' : '');
+        chip.setAttribute('aria-pressed', selected.has(friend.id) ? 'true' : 'false');
+        chip.dataset.friendId = friend.id;
+        const avatar = document.createElement('span');
+        avatar.className = 'friend-chip-avatar';
+        fillAvatar(avatar, friend);
+        const name = document.createElement('span');
+        name.textContent = friend.username;
+        chip.append(avatar, name);
+        chip.addEventListener('click', () => {
+            if (selected.has(friend.id)) selected.delete(friend.id);
+            else selected.add(friend.id);
+            chip.classList.toggle('active', selected.has(friend.id));
+            chip.setAttribute('aria-pressed', selected.has(friend.id) ? 'true' : 'false');
+        });
+        el.appendChild(chip);
+    }
+}
+
+// ---- notes ------------------------------------------------------------
+let _noteDraft = null; // {id|null, lat, lng, media, tags:Set, visibility, visibleTo:Set}
+let _syncNoteMedia = null;
+function renderNoteMarkers() {
+    renderNotesList();
+    if (!tracker || !tracker.map || !tracker.noteLayer) return;
+    tracker.noteLayer.clearLayers();
+    if (!localUserId()) return;
+    const glyph = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    for (const note of loadNotes()) {
+        const marker = L.marker([note.lat, note.lng], {
+            icon: L.divIcon({
+                className: 'note-marker-icon',
+                html: `<div class="note-marker">${glyph}</div>`,
+                iconSize: [34, 34], iconAnchor: [17, 17],
+            }),
+            keyboard: false, title: note.placeName || 'Note', zIndexOffset: 400,
+        }).addTo(tracker.noteLayer);
+        marker.on('click', () => openNoteView(note.id));
+    }
+}
+function renderNotesList() {
+    const el = document.getElementById('notes-list');
+    const empty = document.getElementById('notes-empty');
+    if (!el) return;
+    const notes = loadNotes().slice()
+        .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+    el.innerHTML = '';
+    for (const note of notes) {
+        const item = document.createElement('div');
+        item.className = 'place-item';
+        const icon = document.createElement('span');
+        icon.className = 'place-item-icon note';
+        icon.textContent = '✎';
+        icon.setAttribute('aria-hidden', 'true');
+        const name = document.createElement('button');
+        name.type = 'button';
+        name.className = 'place-item-name';
+        name.textContent = note.text
+            ? `${note.placeName || formatCoords(note.lat, note.lng)} — ${note.text}`
+            : (note.placeName || formatCoords(note.lat, note.lng));
+        name.addEventListener('click', () => openNoteView(note.id));
+        item.append(icon, name);
+        el.appendChild(item);
+    }
+    if (empty) empty.style.display = notes.length ? 'none' : '';
+}
+async function openNoteEditor({ note = null, lat, lng, placeName = '' } = {}) {
+    if (!currentProfile) { window.openMapperAuth(false); return; }
+    closePlacesPanel();
+    closePlaceSearch();
+    closeDotCard();
+    _noteDraft = {
+        id: note ? note.id : null,
+        lat: note ? note.lat : lat,
+        lng: note ? note.lng : lng,
+        media: note ? (note.media || null) : null,
+        tags: new Set(note ? (note.tags || []).map(t => t.id) : []),
+        visibility: note ? (note.visibility || 'private') : 'private',
+        visibleTo: new Set(note ? (note.visibleTo || []) : []),
+        createdAt: note ? note.createdAt : null,
+    };
+    document.getElementById('note-editor-title').textContent = note ? 'Edit note' : 'Add note';
+    document.getElementById('note-place').value =
+        note ? (note.placeName || '') : (placeName || formatCoords(lat, lng));
+    document.getElementById('note-text').value = note ? (note.text || '') : '';
+    document.getElementById('note-editor-status').textContent = '';
+    document.getElementById('note-delete').classList.toggle('hidden', !note);
+    document.querySelectorAll('#note-visibility button').forEach(btn =>
+        btn.classList.toggle('active', btn.dataset.visibility === _noteDraft.visibility));
+    document.getElementById('note-visible-to')
+        .classList.toggle('hidden', _noteDraft.visibility !== 'select');
+    if (_syncNoteMedia) _syncNoteMedia();
+    document.getElementById('note-editor').classList.remove('hidden');
+    const friends = await getFriends();
+    if (!_noteDraft) return;
+    renderFriendPicker(document.getElementById('note-tags'),
+        document.getElementById('note-tags-empty'), friends, _noteDraft.tags);
+    renderFriendPicker(document.getElementById('note-visible-to'), null,
+        friends, _noteDraft.visibleTo);
+}
+function closeNoteEditor() {
+    const el = document.getElementById('note-editor');
+    if (el) el.classList.add('hidden');
+    _noteDraft = null;
+}
+async function saveNote() {
+    if (!_noteDraft || !currentProfile) return;
+    const status = document.getElementById('note-editor-status');
+    const text = document.getElementById('note-text').value.trim();
+    if (!text && !_noteDraft.media) { status.textContent = 'Add a note or photo'; return; }
+    const friends = await getFriends();
+    const byId = Object.fromEntries(friends.map(f => [f.id, f]));
+    const now = new Date().toISOString();
+    const note = {
+        id: _noteDraft.id || localId(),
+        text,
+        placeName: document.getElementById('note-place').value.trim()
+            || formatCoords(_noteDraft.lat, _noteDraft.lng),
+        lat: _noteDraft.lat, lng: _noteDraft.lng,
+        media: _noteDraft.media,
+        tags: [..._noteDraft.tags].filter(id => byId[id])
+            .map(id => ({ id, username: byId[id].username })),
+        visibility: _noteDraft.visibility,
+        visibleTo: _noteDraft.visibility === 'select' ? [..._noteDraft.visibleTo] : [],
+        createdAt: _noteDraft.createdAt || now,
+        updatedAt: now,
+    };
+    const notes = loadNotes().filter(n => n.id !== note.id);
+    notes.push(note);
+    if (!saveLocal('notes', notes)) { status.textContent = 'Storage full'; return; }
+    syncNoteToFeed(note);
+    closeNoteEditor();
+    renderNoteMarkers();
+    openNoteView(note.id);
+}
+function deleteNote(id) {
+    saveLocal('notes', loadNotes().filter(n => n.id !== id));
+    saveLocal('feed', loadFeedPosts().filter(post => post.noteId !== id));
+    renderNoteMarkers();
+    renderFeed();
+}
+let _openNoteId = null;
+function openNoteView(id) {
+    const note = loadNotes().find(n => n.id === id);
+    if (!note) return;
+    _openNoteId = id;
+    closePlacesPanel();
+    document.getElementById('note-view-place').textContent =
+        note.placeName || formatCoords(note.lat, note.lng);
+    document.getElementById('note-view-date').textContent = formatDotDate(note.createdAt);
+    renderMediaPreview(document.getElementById('note-view-media'), note.media || null);
+    document.getElementById('note-view-text').textContent = note.text || '';
+    document.getElementById('note-view-tags').textContent = (note.tags || []).length
+        ? 'With ' + note.tags.map(t => t.username).join(', ') : '';
+    document.getElementById('note-view-visibility').textContent =
+        note.visibility === 'friends' ? 'Friends'
+            : note.visibility === 'select' ? 'Select friends' : 'Private';
+    document.getElementById('note-view').classList.remove('hidden');
+}
+function closeNoteView() {
+    const el = document.getElementById('note-view');
+    if (el) el.classList.add('hidden');
+    _openNoteId = null;
+}
+_syncNoteMedia = wireMediaPicker('note-media-input', 'note-media-preview',
+    'note-media-remove', 'note-editor-status',
+    { get media() { return _noteDraft ? _noteDraft.media : null; },
+      set media(v) { if (_noteDraft) _noteDraft.media = v; } });
+document.querySelectorAll('#note-visibility button').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (!_noteDraft) return;
+        _noteDraft.visibility = btn.dataset.visibility;
+        document.querySelectorAll('#note-visibility button').forEach(b =>
+            b.classList.toggle('active', b === btn));
+        document.getElementById('note-visible-to')
+            .classList.toggle('hidden', _noteDraft.visibility !== 'select');
+    });
+});
+document.getElementById('note-save').addEventListener('click', saveNote);
+document.getElementById('note-cancel').addEventListener('click', closeNoteEditor);
+document.getElementById('note-editor-close').addEventListener('click', closeNoteEditor);
+document.getElementById('note-editor').addEventListener('click', (e) => {
+    if (e.target.id === 'note-editor') closeNoteEditor();
+});
+document.getElementById('note-delete').addEventListener('click', async () => {
+    if (!_noteDraft || !_noteDraft.id) return;
+    const id = _noteDraft.id;
+    if (!await confirmDialog({ title: 'Delete note?', message: '', confirmLabel: 'Delete' })) return;
+    closeNoteEditor();
+    deleteNote(id);
+});
+document.getElementById('note-view-close').addEventListener('click', closeNoteView);
+document.getElementById('note-view').addEventListener('click', (e) => {
+    if (e.target.id === 'note-view') closeNoteView();
+});
+document.getElementById('note-view-edit').addEventListener('click', () => {
+    const note = loadNotes().find(n => n.id === _openNoteId);
+    closeNoteView();
+    if (note) openNoteEditor({ note });
+});
+document.getElementById('note-view-delete').addEventListener('click', async () => {
+    const id = _openNoteId;
+    if (!id) return;
+    if (!await confirmDialog({ title: 'Delete note?', message: '', confirmLabel: 'Delete' })) return;
+    closeNoteView();
+    deleteNote(id);
+});
+document.getElementById('note-view-map').addEventListener('click', () => {
+    const note = loadNotes().find(n => n.id === _openNoteId);
+    closeNoteView();
+    switchTab('map');
+    if (note && tracker && tracker.map) {
+        tracker.map.flyTo([note.lat, note.lng],
+            Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
+    }
+});
+document.getElementById('add-note-btn').addEventListener('click', () => {
+    const center = tracker && tracker.map ? tracker.map.getCenter() : null;
+    const lat = center ? center.lat : 0;
+    const lng = center ? center.lng : 0;
+    openNoteEditor({ lat, lng, placeName: formatCoords(lat, lng) });
+});
+document.getElementById('dot-card-note').addEventListener('click', () => {
+    if (!_openDot) return;
+    const dot = _openDot;
+    openNoteEditor({ lat: dot.lat, lng: dot.lng,
+        placeName: dot.username ? `${dot.username} — ${formatCoords(dot.lat, dot.lng)}`
+            : formatCoords(dot.lat, dot.lng) });
+});
+
+// ---- feed -------------------------------------------------------------
+function myAuthor() {
+    return currentProfile ? { id: currentProfile.id,
+        username: currentProfile.username || 'Me',
+        color: currentProfile.color || null,
+        avatar_url: currentProfile.avatar_url || null } : null;
+}
+// A note with a photo/video also posts to the feed (linked by noteId;
+// editing or deleting the note updates or removes the post).
+function syncNoteToFeed(note) {
+    let posts = loadFeedPosts();
+    const existing = posts.find(post => post.noteId === note.id);
+    if (!note.media) {
+        if (existing) saveLocal('feed', posts.filter(post => post.noteId !== note.id));
+        renderFeed();
+        return;
+    }
+    const fields = { caption: note.text, placeName: note.placeName,
+        lat: note.lat, lng: note.lng, media: note.media, tags: note.tags };
+    if (existing) Object.assign(existing, fields);
+    else posts.push({ id: localId(), noteId: note.id, author: myAuthor(),
+        createdAt: note.createdAt, likes: [], comments: [], ...fields });
+    saveLocal('feed', posts);
+    renderFeed();
+}
+function renderFeed() {
+    const list = document.getElementById('feed-list');
+    const empty = document.getElementById('feed-empty');
+    if (!list) return;
+    const posts = loadFeedPosts().slice()
+        .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+    list.innerHTML = '';
+    for (const post of posts) list.appendChild(feedCard(post));
+    if (empty) empty.style.display = posts.length ? 'none' : '';
+}
+function feedCard(post) {
+    const me = localUserId();
+    const card = document.createElement('article');
+    card.className = 'feed-card';
+    card.dataset.postId = post.id;
+
+    const head = document.createElement('div');
+    head.className = 'feed-card-head';
+    const avatar = document.createElement('span');
+    avatar.className = 'feed-avatar';
+    fillAvatar(avatar, post.author || {});
+    const title = document.createElement('div');
+    title.className = 'feed-card-title';
+    const author = document.createElement('span');
+    author.className = 'feed-author';
+    author.textContent = (post.author && post.author.username) || 'Me';
+    const placeLine = [post.placeName, formatDotDate(post.createdAt)]
+        .filter(Boolean).join(' · ');
+    let placeEl;
+    if (Number.isFinite(post.lat) && Number.isFinite(post.lng)) {
+        placeEl = document.createElement('button');
+        placeEl.type = 'button';
+        placeEl.addEventListener('click', () => {
+            switchTab('map');
+            if (tracker && tracker.map) tracker.map.flyTo([post.lat, post.lng],
+                Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
+        });
+    } else {
+        placeEl = document.createElement('span');
+    }
+    placeEl.className = 'feed-place';
+    placeEl.textContent = placeLine;
+    title.append(author, placeEl);
+    head.append(avatar, title);
+    if (post.author && post.author.id === me) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'feed-delete';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+            if (!await confirmDialog({ title: 'Delete post?', message: '', confirmLabel: 'Delete' })) return;
+            saveLocal('feed', loadFeedPosts().filter(p => p.id !== post.id));
+            renderFeed();
+        });
+        head.appendChild(del);
+    }
+    card.appendChild(head);
+
+    if (post.media) {
+        const media = document.createElement('div');
+        media.className = 'feed-media';
+        renderMediaPreview(media, post.media);
+        media.classList.remove('hidden');
+        card.appendChild(media);
+    }
+    if (post.caption) {
+        const caption = document.createElement('p');
+        caption.className = 'feed-caption';
+        caption.textContent = post.caption;
+        card.appendChild(caption);
+    }
+    if ((post.tags || []).length) {
+        const tags = document.createElement('p');
+        tags.className = 'feed-tags';
+        tags.textContent = 'With ' + post.tags.map(t => t.username).join(', ');
+        card.appendChild(tags);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'feed-actions';
+    const liked = (post.likes || []).includes(me);
+    const likeBtn = document.createElement('button');
+    likeBtn.type = 'button';
+    likeBtn.className = 'feed-action feed-like' + (liked ? ' active' : '');
+    likeBtn.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    likeBtn.innerHTML = '<span class="feed-like-symbol" aria-hidden="true">♥</span>';
+    const likeLabel = document.createElement('span');
+    likeLabel.textContent = `Like${(post.likes || []).length ? ' ' + post.likes.length : ''}`;
+    likeBtn.appendChild(likeLabel);
+    likeBtn.addEventListener('click', () => {
+        const posts = loadFeedPosts();
+        const target = posts.find(p => p.id === post.id);
+        if (!target) return;
+        target.likes = target.likes || [];
+        target.likes = target.likes.includes(me)
+            ? target.likes.filter(id => id !== me) : [...target.likes, me];
+        saveLocal('feed', posts);
+        renderFeed();
+    });
+    const commentBtn = document.createElement('button');
+    commentBtn.type = 'button';
+    commentBtn.className = 'feed-action feed-comment-toggle';
+    commentBtn.textContent = `Comment${(post.comments || []).length ? ' ' + post.comments.length : ''}`;
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'feed-action feed-share';
+    shareBtn.textContent = 'Share';
+    shareBtn.addEventListener('click', async () => {
+        const text = [post.caption, post.placeName].filter(Boolean).join(' — ');
+        if (navigator.share) {
+            try { await navigator.share({ title: 'Mapper', text }); return; }
+            catch (e) { if (e && e.name === 'AbortError') return; }
+        }
+        try { await navigator.clipboard.writeText(text); shareBtn.textContent = 'Copied'; }
+        catch (e) { /* clipboard unavailable */ }
+        setTimeout(() => { shareBtn.textContent = 'Share'; }, 1600);
+    });
+    actions.append(likeBtn, commentBtn, shareBtn);
+    card.appendChild(actions);
+
+    const comments = document.createElement('div');
+    comments.className = 'feed-comments hidden';
+    for (const comment of post.comments || []) {
+        const row = document.createElement('p');
+        row.className = 'feed-comment';
+        const who = document.createElement('b');
+        who.textContent = (comment.author && comment.author.username) || 'Me';
+        row.append(who, document.createTextNode(' ' + comment.text));
+        comments.appendChild(row);
+    }
+    const form = document.createElement('form');
+    form.className = 'feed-comment-form';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Comment';
+    input.setAttribute('aria-label', 'Comment');
+    const send = document.createElement('button');
+    send.type = 'submit';
+    send.textContent = 'Post';
+    form.append(input, send);
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text) return;
+        const posts = loadFeedPosts();
+        const target = posts.find(p => p.id === post.id);
+        if (!target) return;
+        target.comments = [...(target.comments || []),
+            { id: localId(), author: myAuthor(), text, createdAt: new Date().toISOString() }];
+        saveLocal('feed', posts);
+        renderFeed();
+        const fresh = document.querySelector(
+            `.feed-card[data-post-id="${post.id}"] .feed-comments`);
+        if (fresh) fresh.classList.remove('hidden');
+    });
+    comments.appendChild(form);
+    commentBtn.addEventListener('click', () => {
+        comments.classList.toggle('hidden');
+        if (!comments.classList.contains('hidden')) input.focus();
+    });
+    card.appendChild(comments);
+    return card;
+}
+
+// new post composer
+let _postDraft = null; // {media, tags:Set}
+let _syncPostMedia = null;
+async function openPostComposer() {
+    if (!currentProfile) { window.openMapperAuth(false); return; }
+    _postDraft = { media: null, tags: new Set() };
+    document.getElementById('post-caption').value = '';
+    document.getElementById('post-composer-status').textContent = '';
+    if (_syncPostMedia) _syncPostMedia();
+    const select = document.getElementById('post-place');
+    select.innerHTML = '';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'No place';
+    select.appendChild(none);
+    const places = tracker ? tracker.loadPlaces() : { favourites: [], wantToGo: [] };
+    const options = [
+        ...places.favourites.map(pl => ({ ...pl, group: 'Favourite' })),
+        ...places.wantToGo.map(pl => ({ ...pl, group: 'Want to go' })),
+        ...loadNotes().map(n => ({ name: n.placeName, lat: n.lat, lng: n.lng, group: 'Note' })),
+    ];
+    if (tracker && tracker.map) {
+        const c = tracker.map.getCenter();
+        options.unshift({ name: formatCoords(c.lat, c.lng), lat: c.lat, lng: c.lng, group: 'Map centre' });
+    }
+    for (const option of options) {
+        const el = document.createElement('option');
+        el.value = JSON.stringify({ name: option.name, lat: option.lat, lng: option.lng });
+        el.textContent = `${option.group}: ${option.name}`;
+        select.appendChild(el);
+    }
+    document.getElementById('post-composer').classList.remove('hidden');
+    const friends = await getFriends();
+    if (!_postDraft) return;
+    renderFriendPicker(document.getElementById('post-tags'),
+        document.getElementById('post-tags-empty'), friends, _postDraft.tags);
+}
+function closePostComposer() {
+    const el = document.getElementById('post-composer');
+    if (el) el.classList.add('hidden');
+    _postDraft = null;
+}
+async function savePost() {
+    if (!_postDraft || !currentProfile) return;
+    const status = document.getElementById('post-composer-status');
+    const caption = document.getElementById('post-caption').value.trim();
+    if (!_postDraft.media && !caption) { status.textContent = 'Add a photo or caption'; return; }
+    let place = null;
+    try { place = JSON.parse(document.getElementById('post-place').value || 'null'); }
+    catch (e) { place = null; }
+    const friends = await getFriends();
+    const byId = Object.fromEntries(friends.map(f => [f.id, f]));
+    const post = {
+        id: localId(), noteId: null, author: myAuthor(), caption,
+        placeName: place ? place.name : '', lat: place ? place.lat : null,
+        lng: place ? place.lng : null, media: _postDraft.media,
+        tags: [..._postDraft.tags].filter(id => byId[id])
+            .map(id => ({ id, username: byId[id].username })),
+        createdAt: new Date().toISOString(), likes: [], comments: [],
+    };
+    const posts = loadFeedPosts();
+    posts.push(post);
+    if (!saveLocal('feed', posts)) { status.textContent = 'Storage full'; return; }
+    closePostComposer();
+    renderFeed();
+}
+_syncPostMedia = wireMediaPicker('post-media-input', 'post-media-preview',
+    'post-media-remove', 'post-composer-status',
+    { get media() { return _postDraft ? _postDraft.media : null; },
+      set media(v) { if (_postDraft) _postDraft.media = v; } });
+document.getElementById('feed-new-post').addEventListener('click', openPostComposer);
+document.getElementById('post-save').addEventListener('click', savePost);
+document.getElementById('post-cancel').addEventListener('click', closePostComposer);
+document.getElementById('post-composer-close').addEventListener('click', closePostComposer);
+document.getElementById('post-composer').addEventListener('click', (e) => {
+    if (e.target.id === 'post-composer') closePostComposer();
+});
+
+// ---- messages ---------------------------------------------------------
+const REACTION_SYMBOLS = { like: '♥', fire: '🔥', wow: '😮', clap: '👏' };
+let _openThreadFriend = null;
+function threadPreview(message) {
+    if (!message) return '';
+    if (message.kind === 'reaction') {
+        return `${REACTION_SYMBOLS[message.reaction] || '♥'} ${message.placeName || ''}`.trim();
+    }
+    return message.text || '';
+}
+async function renderMessagesList() {
+    const list = document.getElementById('messages-list');
+    const empty = document.getElementById('messages-empty');
+    if (!list) return;
+    const friends = await getFriends();
+    const all = loadMessages();
+    const rows = friends.map(friend => {
+        const thread = all[friend.id] || [];
+        return { friend, last: thread[thread.length - 1] || null };
+    }).sort((a, b) =>
+        (Date.parse(b.last?.createdAt) || 0) - (Date.parse(a.last?.createdAt) || 0));
+    list.innerHTML = '';
+    for (const { friend, last } of rows) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'message-row';
+        row.dataset.friendId = friend.id;
+        const avatar = document.createElement('span');
+        avatar.className = 'message-avatar';
+        fillAvatar(avatar, friend);
+        const main = document.createElement('span');
+        main.className = 'message-row-main';
+        const name = document.createElement('span');
+        name.className = 'message-name';
+        name.textContent = friend.username;
+        const preview = document.createElement('span');
+        preview.className = 'message-preview';
+        preview.textContent = threadPreview(last);
+        main.append(name, preview);
+        row.append(avatar, main);
+        if (last) {
+            const time = document.createElement('span');
+            time.className = 'message-time';
+            time.textContent = formatDotDate(last.createdAt);
+            row.appendChild(time);
+        }
+        row.addEventListener('click', () => openThread(friend));
+        list.appendChild(row);
+    }
+    if (empty) empty.style.display = friends.length ? 'none' : '';
+}
+function renderThread() {
+    const box = document.getElementById('thread-messages');
+    const empty = document.getElementById('thread-empty');
+    if (!box || !_openThreadFriend) return;
+    const thread = loadMessages()[_openThreadFriend.id] || [];
+    box.innerHTML = '';
+    for (const message of thread) {
+        const bubble = document.createElement('div');
+        bubble.className = 'thread-bubble' + (message.from === 'me' ? ' mine' : '');
+        if (message.kind === 'reaction') {
+            bubble.classList.add('thread-reaction');
+            const symbol = document.createElement('span');
+            symbol.className = 'thread-reaction-symbol';
+            symbol.textContent = REACTION_SYMBOLS[message.reaction] || '♥';
+            const meta = document.createElement('span');
+            meta.className = 'thread-reaction-meta';
+            meta.textContent = message.placeName || 'Circle';
+            const when = document.createElement('span');
+            when.textContent = formatDotDate(message.ts || message.createdAt);
+            meta.appendChild(when);
+            bubble.append(symbol, meta);
+        } else {
+            bubble.textContent = message.text || '';
+        }
+        box.appendChild(bubble);
+    }
+    if (empty) empty.style.display = thread.length ? 'none' : '';
+    box.scrollTop = box.scrollHeight;
+}
+function openThread(friend) {
+    _openThreadFriend = friend;
+    document.getElementById('thread-name').textContent = friend.username;
+    fillAvatar(document.getElementById('thread-avatar'), friend);
+    document.getElementById('messages-screen').classList.add('hidden');
+    document.getElementById('thread-screen').classList.remove('hidden');
+    renderThread();
+}
+function closeThread() {
+    _openThreadFriend = null;
+    document.getElementById('thread-screen').classList.add('hidden');
+}
+function appendMessage(friendId, message) {
+    const all = loadMessages();
+    all[friendId] = [...(all[friendId] || []), message];
+    saveLocal('messages', all);
+    if (_openThreadFriend && _openThreadFriend.id === friendId) renderThread();
+    renderMessagesList();
+}
+document.getElementById('thread-back').addEventListener('click', () => {
+    closeThread();
+    document.getElementById('messages-screen').classList.remove('hidden');
+    renderMessagesList();
+});
+document.getElementById('thread-composer').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = document.getElementById('thread-input');
+    const text = input.value.trim();
+    if (!text || !_openThreadFriend) return;
+    input.value = '';
+    appendMessage(_openThreadFriend.id, { id: localId(), from: 'me',
+        kind: 'text', text, createdAt: new Date().toISOString() });
+});
+document.getElementById('dot-card-message').addEventListener('click', async () => {
+    if (!_openDot) return;
+    const dot = _openDot;
+    closeDotCard();
+    const friends = await getFriends();
+    const friend = friends.find(f => f.id === dot.friendId)
+        || { id: dot.friendId, username: dot.username || 'Friend',
+             color: dot.color, avatar_url: dot.avatar_url };
+    switchTab('messages');
+    openThread(friend);
+});
+// Dot reactions land in that friend's thread (local-only for now).
+window.addEventListener('mapper:dot-reaction', (e) => {
+    const action = e.detail;
+    if (!action || !action.friendId || !localUserId()) return;
+    const all = loadMessages();
+    const thread = all[action.friendId] || [];
+    const sameDot = (m) => m.kind === 'reaction' && m.reaction === action.reaction
+        && Math.abs(m.lat - action.lat) < 1e-9 && Math.abs(m.lng - action.lng) < 1e-9
+        && (m.ts || null) === (action.ts || null);
+    if (action.active) {
+        if (thread.some(sameDot)) return;
+        appendMessage(action.friendId, { id: localId(), from: 'me',
+            kind: 'reaction', reaction: action.reaction,
+            placeName: formatCoords(action.lat, action.lng),
+            lat: action.lat, lng: action.lng, ts: action.ts,
+            createdAt: new Date().toISOString() });
+    } else if (thread.some(sameDot)) {
+        all[action.friendId] = thread.filter(m => !sameDot(m));
+        saveLocal('messages', all);
+        if (_openThreadFriend && _openThreadFriend.id === action.friendId) renderThread();
+        renderMessagesList();
+    }
+});
+
+// ---- tab bar ----------------------------------------------------------
+let _activeTab = 'map';
+function switchTab(tab) {
+    if (tab !== 'map' && !currentProfile) { window.openMapperAuth(false); return; }
+    _activeTab = tab;
+    document.querySelectorAll('.tab-bar-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+        btn.setAttribute('aria-pressed', btn.dataset.tab === tab ? 'true' : 'false');
+    });
+    document.getElementById('feed-screen').classList.toggle('hidden', tab !== 'feed');
+    document.getElementById('messages-screen').classList.toggle('hidden', tab !== 'messages');
+    if (tab !== 'messages') closeThread();
+    if (tab === 'feed') renderFeed();
+    if (tab === 'messages') renderMessagesList();
+    if (tab === 'map' && tracker && tracker.map) {
+        setTimeout(() => tracker.map.invalidateSize(), 60);
+    }
+}
+document.querySelectorAll('.tab-bar-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+function refreshLocalSurfaces() {
+    _friendsCache = { userId: null, list: null, promise: null };
+    closeNoteEditor();
+    closeNoteView();
+    closePostComposer();
+    closeThread();
+    if (!currentProfile && _activeTab !== 'map') switchTab('map');
+    renderNoteMarkers();
+    renderFeed();
+    renderMessagesList();
+}
