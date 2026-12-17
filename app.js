@@ -998,20 +998,32 @@ class MapTracker {
         const rect = mapContainer.getBoundingClientRect();
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
-        const radiusM = 500;
         let found = null;
         let foundTs = null;
         let foundLatLng = null;
 
+        // Cached zoom-0 projections (see projected0) + one radius for the
+        // whole scan: with tens of thousands of circles this runs on every
+        // mousemove, so it must not re-project every point twice.
+        const scale = Math.pow(2, this.map.getZoom());
+        const ref = this.map.project(this.map.containerPointToLatLng(L.point(0, 0)), 0);
+        const baseX = -ref.x * scale;
+        const baseY = -ref.y * scale;
+        const center = this.map.getCenter();
+        const pixelRadius = Math.max(1, Math.abs(
+            this.map.latLngToContainerPoint(L.latLng(center.lat + 500 / 111320, center.lng)).y -
+            this.map.latLngToContainerPoint(center).y));
+        const r2 = pixelRadius * pixelRadius;
+
         const checkLocations = (locations, label) => {
             for (const loc of locations) {
-                const ll = loc.latlng || loc;
-                const point = this.map.latLngToContainerPoint(ll);
-                const latLng2 = L.latLng(ll.lat + (radiusM / 111320), ll.lng);
-                const point2 = this.map.latLngToContainerPoint(latLng2);
-                const pixelRadius = Math.abs(point2.y - point.y);
-                const dist = Math.sqrt((mx - point.x) ** 2 + (my - point.y) ** 2);
-                if (dist <= pixelRadius) {
+                this.projected0(loc);
+                const dx = loc._px0 * scale + baseX - mx;
+                if (dx > pixelRadius || dx < -pixelRadius) continue;
+                const dy = loc._py0 * scale + baseY - my;
+                if (dy > pixelRadius || dy < -pixelRadius) continue;
+                if (dx * dx + dy * dy <= r2) {
+                    const ll = loc.latlng || loc;
                     found = label;
                     foundTs = loc.ts || null;
                     foundLatLng = L.latLng(ll.lat, ll.lng);
@@ -1094,6 +1106,19 @@ class MapTracker {
         tooltip.style.top = `${top}px`;
     }
 
+    // Zoom-0 world-pixel projection, cached on the location object.
+    // Screen position at any zoom is then just _px0 * 2^zoom + offset,
+    // so redraws/tooltip scans over tens of thousands of circles do no
+    // per-point Mercator math.
+    projected0(location) {
+        if (location._px0 === undefined) {
+            const p = this.map.project(location.latlng || location, 0);
+            location._px0 = p.x;
+            location._py0 = p.y;
+        }
+        return location;
+    }
+
     updateMask(padFraction = this._maskPadFraction || 0.75) {
         if (!this.maskCanvas || !this.map) return;
         const mapContainer = document.getElementById('map');
@@ -1139,39 +1164,93 @@ class MapTracker {
         ctx.fillRect(0, 0, width, height);
 
         // 500 m in screen pixels is effectively constant across the padded
-        // viewport, so calculate it once and cull/batch every circle.
+        // viewport, so calculate it once.
         const radiusM = 500;
         const center = this.map.getCenter();
         const centerPoint = this.map.latLngToLayerPoint(center);
         const radiusPoint = this.map.latLngToLayerPoint(
             L.latLng(center.lat + radiusM / 111320, center.lng));
         const pixelRadius = Math.max(1, Math.abs(radiusPoint.y - centerPoint.y));
-        const drawCircles = (targetCtx, locations) => {
-            targetCtx.beginPath();
+
+        // Everyone's circles, fast: cull to the padded viewport, then
+        // decimate on a grid. A circle whose centre lands in a cell that
+        // already has a drawn circle adds (almost) nothing to the union —
+        // cell is 0.7x the radius, so the skipped centre is at most ~1
+        // radius from a drawn one — but at city zoom thousands of GPS
+        // points collapse to the few hundred cells they actually cover.
+        // The cell floor caps the drawn count however many points exist.
+        // Heatmap keeps a finer grid since overlap is its signal.
+        let cell = Math.min(32, Math.max(2, pixelRadius * 0.7));
+        if (this.heatmapEnabled) cell = Math.max(1.5, cell * 0.45);
+        cell = Math.max(cell, Math.sqrt((width * height) / 16000));
+        // When the cap forces cells wider than the circles (far zoom-out),
+        // draw slightly larger dots so covered ground still reads as one
+        // blob instead of sparse polka dots. Capped at 1.6x true radius.
+        const drawRadius = Math.max(pixelRadius,
+            Math.min(cell * 0.62, pixelRadius * 1.6));
+        const scale = Math.pow(2, this.map.getZoom());
+        const pixelOrigin = this.map.getPixelOrigin();
+        const baseX = -pixelOrigin.x - origin.x;
+        const baseY = -pixelOrigin.y - origin.y;
+        const stats = { considered: 0, drawn: 0, cell: +cell.toFixed(1),
+            pixelRadius: +pixelRadius.toFixed(1) };
+        this._maskStats = stats;
+
+        // One decimated pass per person, reused for the fog cut-out and
+        // the colour tint (previously every point was projected and
+        // arc()-ed twice). Returns flat [x, y, ...] + clamped bbox.
+        const visiblePoints = (locations) => {
+            const pts = [];
+            const seen = new Set();
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             for (const location of locations) {
-                const ll = location.latlng || location;
-                const point = this.map.latLngToLayerPoint(ll);
-                const x = point.x - origin.x;
-                const y = point.y - origin.y;
-                if (x < -pixelRadius || y < -pixelRadius ||
-                    x > width + pixelRadius || y > height + pixelRadius) continue;
-                targetCtx.moveTo(x + pixelRadius, y);
-                targetCtx.arc(x, y, pixelRadius, 0, Math.PI * 2);
+                stats.considered++;
+                this.projected0(location);
+                const x = location._px0 * scale + baseX;
+                if (x < -drawRadius || x > width + drawRadius) continue;
+                const y = location._py0 * scale + baseY;
+                if (y < -drawRadius || y > height + drawRadius) continue;
+                const key = Math.floor(x / cell) * 100000 + Math.floor(y / cell);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                pts.push(x, y);
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            stats.drawn += pts.length / 2;
+            if (!pts.length) return { pts, bbox: null };
+            const bx = Math.max(0, Math.floor(minX - drawRadius));
+            const by = Math.max(0, Math.floor(minY - drawRadius));
+            return { pts, bbox: {
+                x: bx, y: by,
+                w: Math.min(width, Math.ceil(maxX + drawRadius)) - bx,
+                h: Math.min(height, Math.ceil(maxY + drawRadius)) - by,
+            } };
+        };
+        const drawPoints = (targetCtx, pts) => {
+            targetCtx.beginPath();
+            for (let i = 0; i < pts.length; i += 2) {
+                targetCtx.moveTo(pts[i] + drawRadius, pts[i + 1]);
+                targetCtx.arc(pts[i], pts[i + 1], drawRadius, 0, Math.PI * 2);
             }
             targetCtx.fill();
         };
 
+        const people = [];
+        for (const friendId in this.friendsLocations) {
+            const friend = this.friendsLocations[friendId];
+            people.push({ color: friend.color, ...visiblePoints(friend.locations) });
+        }
+        const mine = { color: this.color, ...visiblePoints(this.visitedLocations) };
+
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = 'rgba(0, 0, 0, 1)';
-        drawCircles(ctx, this.visitedLocations);
-        for (const friendId in this.friendsLocations) {
-            drawCircles(ctx, this.friendsLocations[friendId].locations);
-        }
+        drawPoints(ctx, mine.pts);
+        for (const person of people) drawPoints(ctx, person.pts);
 
         if (this.userId) {
-            circleCtx.setTransform(1, 0, 0, 1, 0, 0);
-            circleCtx.globalCompositeOperation = 'source-over';
-            circleCtx.clearRect(0, 0, width, height);
             const hexToRgb = (hex) => {
                 const h = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex : '#ffffff';
                 return {
@@ -1180,45 +1259,51 @@ class MapTracker {
                     b: parseInt(h.slice(5, 7), 16),
                 };
             };
-            const rgb = hexToRgb(this.color);
+            const everyone = [...people, mine].filter(p => p.bbox);
+            if (everyone.length) {
+                // Tint only where circles are: clear/copy just the union
+                // bbox instead of three full-canvas passes per person.
+                const ux = Math.min(...everyone.map(p => p.bbox.x));
+                const uy = Math.min(...everyone.map(p => p.bbox.y));
+                const uw = Math.max(...everyone.map(p => p.bbox.x + p.bbox.w)) - ux;
+                const uh = Math.max(...everyone.map(p => p.bbox.y + p.bbox.h)) - uy;
+                circleCtx.setTransform(1, 0, 0, 1, 0, 0);
+                circleCtx.globalCompositeOperation = 'source-over';
+                circleCtx.clearRect(ux, uy, uw, uh);
 
-            if (this.heatmapEnabled) {
-                for (const friendId in this.friendsLocations) {
-                    const friend = this.friendsLocations[friendId];
-                    const friendRgb = hexToRgb(friend.color);
-                    circleCtx.fillStyle = `rgba(${friendRgb.r}, ${friendRgb.g}, ${friendRgb.b}, 0.3)`;
-                    drawCircles(circleCtx, friend.locations);
+                if (this.heatmapEnabled) {
+                    for (const person of everyone) {
+                        const rgb = hexToRgb(person.color);
+                        const alpha = person === mine ? 0.32 : 0.3;
+                        circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+                        drawPoints(circleCtx, person.pts);
+                    }
+                } else {
+                    if (!this._flatCanvas) this._flatCanvas = document.createElement('canvas');
+                    const tmp = this._flatCanvas;
+                    if (tmp.width !== width || tmp.height !== height) {
+                        tmp.width = width;
+                        tmp.height = height;
+                    }
+                    const tc = tmp.getContext('2d');
+                    for (const person of everyone) {
+                        const { x, y, w, h } = person.bbox;
+                        const rgb = hexToRgb(person.color);
+                        tc.setTransform(1, 0, 0, 1, 0, 0);
+                        tc.globalCompositeOperation = 'source-over';
+                        tc.clearRect(x, y, w, h);
+                        tc.fillStyle = 'rgba(0,0,0,1)';
+                        drawPoints(tc, person.pts);
+                        tc.globalCompositeOperation = 'source-in';
+                        tc.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.3)`;
+                        tc.fillRect(x, y, w, h);
+                        circleCtx.drawImage(tmp, x, y, w, h, x, y, w, h);
+                    }
                 }
-                circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`;
-                drawCircles(circleCtx, this.visitedLocations);
-            } else {
-                if (!this._flatCanvas) this._flatCanvas = document.createElement('canvas');
-                const tmp = this._flatCanvas;
-                if (tmp.width !== width || tmp.height !== height) {
-                    tmp.width = width;
-                    tmp.height = height;
-                }
-                const tc = tmp.getContext('2d');
-                const drawPersonFlat = (locations, personRgb) => {
-                    tc.setTransform(1, 0, 0, 1, 0, 0);
-                    tc.globalCompositeOperation = 'source-over';
-                    tc.clearRect(0, 0, width, height);
-                    tc.fillStyle = 'rgba(0,0,0,1)';
-                    drawCircles(tc, locations);
-                    tc.globalCompositeOperation = 'source-in';
-                    tc.fillStyle = `rgba(${personRgb.r}, ${personRgb.g}, ${personRgb.b}, 0.3)`;
-                    tc.fillRect(0, 0, width, height);
-                    circleCtx.drawImage(tmp, 0, 0);
-                };
-                for (const friendId in this.friendsLocations) {
-                    const friend = this.friendsLocations[friendId];
-                    drawPersonFlat(friend.locations, hexToRgb(friend.color));
-                }
-                drawPersonFlat(this.visitedLocations, rgb);
+
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.drawImage(this.circleCanvas, ux, uy, uw, uh, ux, uy, uw, uh);
             }
-
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.drawImage(this.circleCanvas, 0, 0);
         }
     }
 
