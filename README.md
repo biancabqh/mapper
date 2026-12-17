@@ -188,17 +188,19 @@ games):
   device enforces what friends share with you (circles and
   current-location icon hide when a friend turns them off for you).
   "Include privacy bubbles" only puts your own bubbles in your
-  share photo — bubbles are own-only rows, so a friend's bubbles
-  can never be shown to you.
+  share photo — a friend's bubbles are never drawn on your map.
 - `saved_places` — favourites and want-to-go sync across devices.
 - `privacy_bubbles` + `privacy_bubble_members` — privacy bubbles
-  and who can see each one sync across devices. Note:
-  `privacy_bubble_members` is not in `supabase/schema-v2.sql` yet;
-  if the table is missing, members stay on the device and upload
-  once it exists. Hiding in-bubble points on a friend's device
-  also needs that friend to be able to read the bubble + members
-  rows; with own-only RLS on `privacy_bubbles` the app cannot hide
-  them there.
+  and who can see each one sync across devices. Run
+  `supabase/schema-v3-privacy.sql` after schema-v2 (same SQL Editor
+  steps; idempotent): it creates `privacy_bubble_members`, lets
+  friends read bubble geometry so their app hides your in-bubble
+  points (members still see them), and tightens
+  `visited_locations` RLS so non-members cannot read in-bubble
+  points through the API either. Points are never deleted, only
+  hidden. Read the risk note at the top of that file first — if
+  `visited_locations` has a leftover permissive SELECT policy with
+  an unexpected name, it must be dropped by hand.
 - `invites`, `perk_unlocks`, `redeem_invite(code)` — inviting or
   sharing creates an invite row; the message carries the code and a
   `?invite=CODE` link, and your invites + status list in Profile →

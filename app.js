@@ -1825,10 +1825,10 @@ class MapTracker {
             }
 
             // Hide points inside this friend's privacy bubbles unless
-            // I'm a member of the bubble. Best effort: privacy_bubbles
-            // is own-rows-only in schema-v2.sql, so if the friend's
-            // bubbles can't be read here nothing can be hidden on
-            // this device (members still sync for the owner).
+            // I'm a member of the bubble. schema-v3-privacy.sql lets
+            // friends read bubble geometry and also filters these
+            // points out server-side; this client pass covers data
+            // fetched before that patch is applied.
             let visibleLocations = allLocations;
             try {
                 const { data: friendBubbles, error: bubbleError } = await sb
@@ -4691,8 +4691,8 @@ async function pushPlaceDelete(placeId) {
         .eq('id', placeId).eq('user_id', me));
 }
 
-// privacy_bubble_members (bubble_id, user_id) is live but not in
-// supabase/schema-v2.sql. Code defensively: if the table/columns
+// privacy_bubble_members (bubble_id, user_id) is defined in
+// supabase/schema-v3-privacy.sql. Code defensively: if the table/columns
 // aren't there, members stay in the local cache (flagged so a later
 // fetch doesn't overwrite them, and they upload once the table
 // appears) instead of breaking bubble sync.
