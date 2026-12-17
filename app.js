@@ -1238,11 +1238,12 @@ class MapTracker {
         // One decimated pass per person, reused for the fog cut-out and
         // the colour tint (previously every point was projected and
         // arc()-ed twice). Returns flat [x, y, ...] + clamped bbox.
-        const visiblePoints = (locations) => {
+        const visiblePoints = (locations, include = null) => {
             const pts = [];
             const seen = new Set();
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             for (const location of locations) {
+                if (include && !include(location)) continue;
                 stats.considered++;
                 if (this._dateFilter) {
                     if (location._tsMs === undefined) {
@@ -1286,14 +1287,21 @@ class MapTracker {
 
         const people = [];
         for (const friendId in this.friendsLocations) {
-            if (!getSharingSetting(friendId, 'circles')) continue;
+            if (!getIncomingSharingSetting(friendId, 'circles')) continue;
             const friend = this.friendsLocations[friendId];
             people.push({ color: friend.color, ...visiblePoints(friend.locations) });
         }
-        const mine = { color: this.color, ...visiblePoints(this.visitedLocations) };
+        // Own points inside a privacy bubble stay, drawn dimmer:
+        // they are hidden from friends who can't see that bubble,
+        // not deleted. New points inside are never recorded.
+        const mine = { color: this.color,
+            ...visiblePoints(this.visitedLocations, loc => !this.pointInBubble(loc)) };
+        const mineDim = { color: this.color, alpha: 0.1,
+            ...visiblePoints(this.visitedLocations, loc => this.pointInBubble(loc)) };
 
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+        drawPoints(ctx, mineDim.pts);
         drawPoints(ctx, mine.pts);
         for (const person of people) drawPoints(ctx, person.pts);
 
@@ -1306,7 +1314,7 @@ class MapTracker {
                     b: parseInt(h.slice(5, 7), 16),
                 };
             };
-            const everyone = [...people, mine].filter(p => p.bbox);
+            const everyone = [...people, mineDim, mine].filter(p => p.bbox);
             if (everyone.length) {
                 // Tint only where circles are: clear/copy just the union
                 // bbox instead of three full-canvas passes per person.
@@ -1321,7 +1329,8 @@ class MapTracker {
                 if (this.heatmapEnabled) {
                     for (const person of everyone) {
                         const rgb = hexToRgb(person.color);
-                        const alpha = person === mine ? 0.32 : 0.3;
+                        const alpha = person.alpha !== undefined ? person.alpha
+                            : person === mine ? 0.32 : 0.3;
                         circleCtx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
                         drawPoints(circleCtx, person.pts);
                     }
@@ -1342,7 +1351,7 @@ class MapTracker {
                         tc.fillStyle = 'rgba(0,0,0,1)';
                         drawPoints(tc, person.pts);
                         tc.globalCompositeOperation = 'source-in';
-                        tc.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.3)`;
+                        tc.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
                         tc.fillRect(x, y, w, h);
                         circleCtx.drawImage(tmp, x, y, w, h, x, y, w, h);
                     }
@@ -1362,10 +1371,12 @@ class MapTracker {
     }
 
     // ---- privacy bubbles ----------------------------------------------
-    // Placeable circles where Mapper won't record. Stored per user in
-    // localStorage (no schema change; works offline and in the native
-    // app). Never sent to friends/share: enforcement is local, before
-    // any point is saved or queued.
+    // Placeable circles where Mapper won't record new points. Points
+    // already inside stay (drawn dimmer for the owner) and are
+    // hidden from friends who are not members of that bubble
+    // (privacy_bubble_members; members can see them). Synced to
+    // privacy_bubbles with localStorage as the cache enforcement
+    // reads, so foreground/background checks work offline.
     bubbleStorageKey() {
         return `mapper-privacy-bubbles:${this.userId}`;
     }
@@ -1385,7 +1396,10 @@ class MapTracker {
                         id: String(b.id || Math.random().toString(36).slice(2)),
                         name: typeof b.name === 'string' ? b.name.slice(0, 40) : '',
                         lat: b.lat, lng: b.lng,
-                        radius: Math.min(5000, Math.max(50, b.radius)),
+                        radius: Math.min(5000, Math.max(100, b.radius)),
+                        members: Array.isArray(b.members)
+                            ? [...new Set(b.members.filter(m => typeof m === 'string'))]
+                            : [],
                     }));
             }
         } catch (e) { /* storage unavailable: no bubbles */ }
@@ -1418,6 +1432,21 @@ class MapTracker {
         const list = bubbles || this.loadPrivacyBubbles();
         return list.some(b =>
             MapTracker.distanceMeters(lat, lng, b.lat, b.lng) <= b.radius);
+    }
+
+    // Cached per location object for the mask redraw: the flag is
+    // only recomputed when the bubble set/geometry changes.
+    pointInBubble(location) {
+        const bubbles = this.loadPrivacyBubbles();
+        if (!bubbles.length) return false;
+        const version = bubbles.map(b =>
+            `${b.id}:${b.lat},${b.lng},${b.radius}`).join(';');
+        if (location._bubbleVersion !== version) {
+            const ll = location.latlng || location;
+            location._inBubble = this.isInPrivacyBubble(ll.lat, ll.lng, bubbles);
+            location._bubbleVersion = version;
+        }
+        return !!location._inBubble;
     }
 
     formatRadius(radius) {
@@ -1455,11 +1484,14 @@ class MapTracker {
             : (this.currentMarker
                 ? this.currentMarker.getLatLng()
                 : this.map.getCenter());
+        // New bubbles start at the current location (or map centre);
+        // drag the centre dot to adjust — no tap-to-place needed.
         this.editingBubble = {
             id: bubble ? bubble.id : null,
             name: bubble ? bubble.name : '',
             lat: center.lat, lng: center.lng,
             radius: bubble ? bubble.radius : 500,
+            members: bubble && Array.isArray(bubble.members) ? [...bubble.members] : [],
         };
         document.getElementById('profile-modal').style.display = 'none';
         document.getElementById('bubble-editor-title').textContent =
@@ -1473,6 +1505,44 @@ class MapTracker {
         this.map.setView([center.lat, center.lng],
             Math.max(this.map.getZoom(), 15));
         this.renderPrivacyBubbles();
+        this.renderBubbleMembers();
+    }
+
+    // Friend picker in the bubble editor: checked friends are
+    // members who can see points inside this bubble.
+    async renderBubbleMembers() {
+        const list = document.getElementById('bubble-members');
+        if (!list || !this.editingBubble) return;
+        const draft = this.editingBubble;
+        list.dataset.ready = '';
+        list.innerHTML = '';
+        const friendships = await loadFriends(this.userId);
+        if (this.editingBubble !== draft) return; // editor moved on
+        const friends = friendships.map(f => {
+            const mine = f.user_id_1 === this.userId;
+            const info = (mine ? f.friend2 : f.friend1) || {};
+            return { id: mine ? f.user_id_2 : f.user_id_1,
+                username: info.username || 'Friend' };
+        });
+        if (!friends.length) {
+            const empty = document.createElement('p');
+            empty.className = 'bubble-members-empty';
+            empty.textContent = 'No friends yet';
+            list.appendChild(empty);
+        }
+        for (const friend of friends) {
+            const row = document.createElement('label');
+            row.className = 'bubble-member';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = friend.id;
+            input.checked = draft.members.includes(friend.id);
+            const name = document.createElement('span');
+            name.textContent = friend.username;
+            row.append(input, name);
+            list.appendChild(row);
+        }
+        list.dataset.ready = '1';
     }
 
     updateBubbleDraft() {
@@ -1513,57 +1583,20 @@ class MapTracker {
         this.renderPrivacyBubbles();
     }
 
-    // Remove own saved points inside a bubble: local list, offline queue,
-    // and Supabase rows (exact circle match on fetched ids, never a
-    // bounding-box delete). Only called after user confirmation.
-    async deleteSavedPointsInside(bubble) {
-        const inside = (lat, lng) =>
-            MapTracker.distanceMeters(lat, lng, bubble.lat, bubble.lng) <= bubble.radius;
-        this.visitedLocations = this.visitedLocations.filter(loc => {
-            const ll = loc.latlng || loc;
-            return !inside(ll.lat, ll.lng);
-        });
-        try {
-            const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
-            localStorage.setItem('mapper-location-queue', JSON.stringify(
-                q.filter(p => p.user_id !== this.userId || !inside(p.lat, p.lng))));
-        } catch (e) { /* storage unavailable */ }
-        const dLat = bubble.radius / 111320;
-        const dLng = bubble.radius /
-            (111320 * Math.max(0.01, Math.cos(bubble.lat * Math.PI / 180)));
-        const { data, error } = await sb.from('visited_locations')
-            .select('id, lat, lng').eq('user_id', this.userId)
-            .gte('lat', bubble.lat - dLat).lte('lat', bubble.lat + dLat)
-            .gte('lng', bubble.lng - dLng).lte('lng', bubble.lng + dLng);
-        if (error) throw error;
-        const ids = (data || []).filter(r => inside(r.lat, r.lng)).map(r => r.id);
-        for (let i = 0; i < ids.length; i += 500) {
-            const { error: delError } = await sb.from('visited_locations')
-                .delete().in('id', ids.slice(i, i + 500));
-            if (delError) throw delError;
-        }
-        this.updateMask();
-        return ids.length;
-    }
-
     async saveBubbleEdit() {
         if (!this.userId || !this.editingBubble) return;
         const draft = { ...this.editingBubble };
         draft.name = document.getElementById('bubble-name').value.trim().slice(0, 40);
-        draft.radius = Number(document.getElementById('bubble-radius').value) || draft.radius;
-        const pointsInside = this.visitedLocations.filter(loc => {
-            const ll = loc.latlng || loc;
-            return MapTracker.distanceMeters(ll.lat, ll.lng, draft.lat, draft.lng) <= draft.radius;
-        }).length;
-        let status = '';
-        if (pointsInside > 0 &&
-            confirm(`Remove ${pointsInside} saved point${pointsInside === 1 ? '' : 's'} inside this bubble?`)) {
-            try {
-                await this.deleteSavedPointsInside(draft);
-            } catch (e) {
-                status = 'Bubble saved, but saved points inside could not be removed.';
-            }
+        draft.radius = Math.min(5000, Math.max(100,
+            Number(document.getElementById('bubble-radius').value) || draft.radius));
+        const memberList = document.getElementById('bubble-members');
+        if (memberList && memberList.dataset.ready === '1') {
+            draft.members = [...memberList.querySelectorAll('input:checked')]
+                .map(input => input.value);
         }
+        // Existing points inside stay — never removed. They render
+        // dimmer for the owner and are hidden from friends who are
+        // not members; only new recording inside is blocked.
         this.loadPrivacyBubbles();
         if (draft.id) {
             this.privacyBubbles = this.privacyBubbles.map(b => b.id === draft.id ? draft : b);
@@ -1573,21 +1606,15 @@ class MapTracker {
             this.privacyBubbles.push(draft);
         }
         this.savePrivacyBubbles();
-        // Drop any queued points the new bubble now covers.
-        try {
-            const q = JSON.parse(localStorage.getItem('mapper-location-queue') || '[]');
-            localStorage.setItem('mapper-location-queue', JSON.stringify(
-                q.filter(p => p.user_id !== this.userId ||
-                    !this.isInPrivacyBubble(p.lat, p.lng))));
-        } catch (e) { /* storage unavailable */ }
+        enqueueSync({ type: 'bubble-upsert', bubble: { ...draft } });
         if (this._lastTrackedLocation &&
             this.isInPrivacyBubble(this._lastTrackedLocation.lat, this._lastTrackedLocation.lng)) {
             this._lastTrackedLocation = null;
         }
         this.cancelBubbleEdit();
         this.renderPrivacyBubbleList();
+        this.updateMask(); // dim points now inside the bubble
         if (window.openMapperProfile) window.openMapperProfile();
-        if (status) document.getElementById('profile-status').textContent = status;
     }
 
     deletePrivacyBubble(id) {
@@ -1596,8 +1623,10 @@ class MapTracker {
         if (!confirm(`Delete privacy bubble${bubble.name ? ` “${bubble.name}”` : ''}?`)) return;
         this.privacyBubbles = this.privacyBubbles.filter(b => b.id !== id);
         this.savePrivacyBubbles();
+        enqueueSync({ type: 'bubble-delete', bubbleId: id });
         this.renderPrivacyBubbles();
         this.renderPrivacyBubbleList();
+        this.updateMask();
     }
 
     renderPrivacyBubbleList() {
@@ -1616,7 +1645,9 @@ class MapTracker {
             name.textContent = bubble.name || `Bubble ${i + 1}`;
             const radius = document.createElement('div');
             radius.className = 'privacy-bubble-radius';
-            radius.textContent = this.formatRadius(bubble.radius);
+            const memberCount = Array.isArray(bubble.members) ? bubble.members.length : 0;
+            radius.textContent = this.formatRadius(bubble.radius)
+                + (memberCount ? ` · ${memberCount} can see` : '');
             info.append(name, radius);
             const actions = document.createElement('div');
             actions.className = 'privacy-bubble-actions';
@@ -1671,13 +1702,12 @@ class MapTracker {
         }
 
         // assign a fresh array so overlapping loads can't duplicate locations
-        // (keep spots tracked live while the query was running)
+        // (keep spots tracked live while the query was running).
+        // Points inside a privacy bubble stay; they render dimmer.
         const liveSpots = this.visitedLocations.filter(l => l.ts >= loadStartedAt);
-        // Points inside a privacy bubble are never shown as uncovered.
         this.visitedLocations = allData
-            .filter(row => !this.isInPrivacyBubble(row.lat, row.lng))
             .map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
-            .concat(liveSpots.filter(l => !this.isInPrivacyBubble(l.latlng.lat, l.latlng.lng)));
+            .concat(liveSpots);
         // Points recorded while the app was closed/backgrounded may still
         // be in the upload queue: show their circles now, upload or not.
         this.mergeQueuedIntoVisited();
@@ -1708,6 +1738,11 @@ class MapTracker {
         await Promise.all(friendsData.map(async (friendship) => {
             const friendId = friendship.user_id_1 === this.userId ? friendship.user_id_2 : friendship.user_id_1;
             const friendInfo = friendship.user_id_1 === this.userId ? friendship.friend2 : friendship.friend1;
+            // honour what this friend shares with me: if both circles
+            // and current location are off, don't fetch their points
+            // at all (rendering enforces each one separately too)
+            if (!getIncomingSharingSetting(friendId, 'circles')
+                && !getIncomingSharingSetting(friendId, 'currentLocation')) return;
 
             const pageSize = 1000;
             let page = 0;
@@ -1729,12 +1764,41 @@ class MapTracker {
                 page++;
             }
 
-            if (allLocations.length > 0) {
+            // Hide points inside this friend's privacy bubbles unless
+            // I'm a member of the bubble. Best effort: privacy_bubbles
+            // is own-rows-only in schema-v2.sql, so if the friend's
+            // bubbles can't be read here nothing can be hidden on
+            // this device (members still sync for the owner).
+            let visibleLocations = allLocations;
+            try {
+                const { data: friendBubbles, error: bubbleError } = await sb
+                    .from('privacy_bubbles').select('id, lat, lng, radius_m')
+                    .eq('user_id', friendId);
+                if (!bubbleError && Array.isArray(friendBubbles) && friendBubbles.length) {
+                    let allowed = new Set();
+                    const { data: memberRows, error: memberError } = await sb
+                        .from('privacy_bubble_members').select('bubble_id, user_id')
+                        .in('bubble_id', friendBubbles.map(b => b.id));
+                    if (!memberError && Array.isArray(memberRows)) {
+                        allowed = new Set(memberRows
+                            .filter(m => m.user_id === this.userId)
+                            .map(m => m.bubble_id));
+                    }
+                    const hidden = friendBubbles.filter(b => !allowed.has(b.id));
+                    if (hidden.length) {
+                        visibleLocations = allLocations.filter(row => !hidden.some(b =>
+                            MapTracker.distanceMeters(row.lat, row.lng, b.lat, b.lng)
+                                <= b.radius_m));
+                    }
+                }
+            } catch (e) { /* bubbles unreadable: show as before */ }
+
+            if (visibleLocations.length > 0) {
                 loaded[friendId] = {
                     color: friendInfo?.color || '#ffffff',
                     username: friendInfo?.username || 'Friend',
                     avatar_url: friendInfo?.avatar_url || null,
-                    locations: allLocations.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
+                    locations: visibleLocations.map(row => ({ latlng: L.latLng(row.lat, row.lng), ts: row.created_at }))
                 };
             }
         }));
@@ -1763,7 +1827,7 @@ class MapTracker {
         const slider = document.getElementById('show-friends-slider');
         if (!this.userId || (slider && !slider.checked)) return;
         for (const friendId in this.friendsLocations) {
-            if (!getSharingSetting(friendId, 'currentLocation')) continue;
+            if (!getIncomingSharingSetting(friendId, 'currentLocation')) continue;
             const friend = this.friendsLocations[friendId];
             if (!friend.locations.length) continue;
             let latest = friend.locations[0];
@@ -1808,7 +1872,7 @@ class MapTracker {
         const baseX = -ref.x * scale, baseY = -ref.y * scale;
         let best = null, bestDist = threshold;
         for (const friendId in this.friendsLocations) {
-            if (!getSharingSetting(friendId, 'circles')) continue;
+            if (!getIncomingSharingSetting(friendId, 'circles')) continue;
             const friend = this.friendsLocations[friendId];
             for (const loc of friend.locations) {
                 this.projected0(loc);
@@ -1857,7 +1921,8 @@ class MapTracker {
     }
 
     // ---- favourite / want-to-go places --------------------------------
-    // Per user in localStorage (no schema change; this device only).
+    // Synced to saved_places (kind favourite / want_to_go) with
+    // localStorage as the on-device cache and offline fallback.
     placesStorageKey() { return `mapper-places:${this.userId}`; }
 
     loadPlaces() {
@@ -1893,14 +1958,19 @@ class MapTracker {
             name: (name || formatCoords(lat, lng)).slice(0, 120), lat, lng };
         places[kind].push(place);
         this.savePlaces(places);
+        enqueueSync({ type: 'place-add',
+            kind: kind === 'wantToGo' ? 'want_to_go' : 'favourite',
+            place: { ...place } });
         this.renderPlaces();
         return place;
     }
 
     removePlace(kind, id) {
         const places = this.loadPlaces();
+        if (!places[kind].some(pl => pl.id === id)) return;
         places[kind] = places[kind].filter(pl => pl.id !== id);
         this.savePlaces(places);
+        enqueueSync({ type: 'place-delete', placeId: id });
         this.renderPlaces();
     }
 
@@ -1978,7 +2048,7 @@ class MapTracker {
         render(places.wantToGo, 'wantToGo', 'want-to-go-list', 'want-to-go-empty', 'want-to-go', '⚑');
     }
 
-    // Add a visited circle by hand (place search / long-press). Same
+    // Add a visited circle by hand (long-press). Same
     // visited_locations insert as GPS tracking; privacy bubbles still win.
     addManualVisited(lat, lng) {
         if (!this.userId) return false;
@@ -2083,7 +2153,6 @@ class MapTracker {
         let added = 0;
         for (const p of this.readLocationQueue()) {
             if (p.user_id !== this.userId) continue;
-            if (this.isInPrivacyBubble(p.lat, p.lng)) continue;
             const ts = p.created_at || new Date().toISOString();
             const key = keyOf(p.lat, p.lng, ts);
             if (seen.has(key)) continue;
@@ -2114,14 +2183,9 @@ class MapTracker {
     async flushLocationQueueOnce() {
         if (!this.userId) return;
         const q = this.readLocationQueue();
-        // Queued points inside a privacy bubble are dropped, never sent.
-        const mine = q.filter(p => p.user_id === this.userId &&
-            !this.isInPrivacyBubble(p.lat, p.lng));
-        const dropped = q.filter(p => p.user_id === this.userId &&
-            this.isInPrivacyBubble(p.lat, p.lng));
-        if (dropped.length) {
-            this.writeLocationQueue(q.filter(p => !dropped.includes(p)));
-        }
+        // Points recorded before a bubble covered them still upload;
+        // recording inside a bubble is blocked when the point is made.
+        const mine = q.filter(p => p.user_id === this.userId);
         if (!mine.length) { renderBgDiagnostics(); return; }
         try {
             // Refresh an expired access token first: timers are suspended
@@ -2538,46 +2602,78 @@ function formatDotDate(ts) {
     });
 }
 
-// Per-friend sharing settings, per user in localStorage (no schema
-// change). Client-side enforcement now: current-location icon and
-// circles visibility on this device, circles in the share photo, and
-// whether privacy bubbles are drawn into the share photo. True
-// per-friend enforcement needs the SQL round.
+// Per-friend sharing settings, synced to sharing_settings (schema
+// v2). Two localStorage caches per user: mapper-sharing:<uid> is what
+// I share with each friend (the toggles in Profile), and
+// mapper-sharing-incoming:<uid> is what each friend shares with me,
+// which is what gets enforced here — a friend who turned circles or
+// current location off for me is hidden on this device and in the
+// share photo. "Include privacy bubbles" only controls my own
+// bubbles in my share photo: privacy_bubbles rows are own-only in
+// the schema, so a friend's bubbles can never be fetched here.
+const SHARING_DEFAULTS = { currentLocation: true, circles: true, privacyBubbles: false };
 let _sharingCache = { key: null, value: {} };
+let _sharingIncomingCache = { key: null, value: {} };
 function sharingStorageKey() {
     const id = (currentProfile && currentProfile.id) || (tracker && tracker.userId);
     return id ? `mapper-sharing:${id}` : null;
 }
-function loadSharingSettings() {
-    const key = sharingStorageKey();
+function sharingIncomingStorageKey() {
+    const id = (currentProfile && currentProfile.id) || (tracker && tracker.userId);
+    return id ? `mapper-sharing-incoming:${id}` : null;
+}
+function loadSharingCache(key, cache) {
     if (!key) return {};
-    if (_sharingCache.key === key) return _sharingCache.value;
+    if (cache.key === key) return cache.value;
     let value = {};
     try {
         const raw = JSON.parse(localStorage.getItem(key) || '{}');
-        if (raw && typeof raw === 'object') value = raw;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) value = raw;
     } catch (e) { /* storage unavailable */ }
-    _sharingCache = { key, value };
+    cache.key = key;
+    cache.value = value;
     return value;
 }
-function getSharingSetting(friendId, setting) {
-    const defaults = { currentLocation: true, circles: true, privacyBubbles: false };
-    const stored = loadSharingSettings()[friendId];
+function saveSharingCache(key, cache, value) {
+    if (!key) return;
+    cache.key = key;
+    cache.value = value;
+    try { localStorage.setItem(key, JSON.stringify(value)); }
+    catch (e) { /* storage unavailable */ }
+}
+function loadSharingSettings() {
+    return loadSharingCache(sharingStorageKey(), _sharingCache);
+}
+function saveSharingSettings(all) {
+    saveSharingCache(sharingStorageKey(), _sharingCache, all);
+}
+function loadIncomingSharingSettings() {
+    return loadSharingCache(sharingIncomingStorageKey(), _sharingIncomingCache);
+}
+function saveIncomingSharingSettings(all) {
+    saveSharingCache(sharingIncomingStorageKey(), _sharingIncomingCache, all);
+}
+function sharingSettingFrom(all, friendId, setting) {
+    const stored = all[friendId];
     if (stored && typeof stored[setting] === 'boolean') return stored[setting];
-    return defaults[setting];
+    return SHARING_DEFAULTS[setting];
+}
+function getSharingSetting(friendId, setting) {
+    return sharingSettingFrom(loadSharingSettings(), friendId, setting);
+}
+function getIncomingSharingSetting(friendId, setting) {
+    return sharingSettingFrom(loadIncomingSharingSettings(), friendId, setting);
 }
 function setSharingSetting(friendId, setting, value) {
-    const key = sharingStorageKey();
-    if (!key) return;
+    if (!sharingStorageKey()) return;
     const all = { ...loadSharingSettings() };
     all[friendId] = { ...(all[friendId] || {}), [setting]: !!value };
-    _sharingCache = { key, value: all };
-    try { localStorage.setItem(key, JSON.stringify(all)); }
-    catch (e) { /* storage unavailable */ }
-    if (tracker) {
-        tracker.renderFriendIcons();
-        tracker.updateMask();
-    }
+    saveSharingSettings(all);
+    enqueueSync({ type: 'sharing-upsert', friendId, settings: {
+        currentLocation: getSharingSetting(friendId, 'currentLocation'),
+        circles: getSharingSetting(friendId, 'circles'),
+        privacyBubbles: getSharingSetting(friendId, 'privacyBubbles'),
+    } });
 }
 function includePrivacyBubblesInShare() {
     return Object.values(loadSharingSettings())
@@ -2744,136 +2840,9 @@ document.querySelectorAll('.dot-reaction').forEach(btn => {
 });
 document.getElementById('dot-card-close').addEventListener('click', closeDotCard);
 
-// place search (Nominatim: debounced, one request at a time, >=1s apart)
-let _placeSearchTimer = null;
-let _placeSearchAbort = null;
-let _lastPlaceSearchAt = 0;
-function openPlaceSearch() {
-    if (!currentProfile) { window.openMapperAuth(false); return; }
-    closePlacesPanel();
-    closeGamesPanel();
-    document.getElementById('place-search').classList.remove('hidden');
-    document.getElementById('place-search-input').focus();
-}
-function closePlaceSearch() {
-    document.getElementById('place-search').classList.add('hidden');
-    if (_placeSearchAbort) _placeSearchAbort.abort();
-    clearTimeout(_placeSearchTimer);
-}
-document.getElementById('place-search-btn').addEventListener('click', openPlaceSearch);
-document.getElementById('place-search-close').addEventListener('click', closePlaceSearch);
-document.getElementById('place-search-input').addEventListener('input', (e) => {
-    clearTimeout(_placeSearchTimer);
-    const query = e.target.value.trim();
-    if (query.length < 3) {
-        document.getElementById('place-search-results').innerHTML = '';
-        document.getElementById('place-search-status').textContent = '';
-        return;
-    }
-    _placeSearchTimer = setTimeout(() => searchPlaces(query), 600);
-});
-async function searchPlaces(query) {
-    const status = document.getElementById('place-search-status');
-    const resultsEl = document.getElementById('place-search-results');
-    const wait = 1000 - (Date.now() - _lastPlaceSearchAt);
-    if (wait > 0) {
-        _placeSearchTimer = setTimeout(() => searchPlaces(query), wait);
-        return;
-    }
-    if (_placeSearchAbort) _placeSearchAbort.abort();
-    _placeSearchAbort = new AbortController();
-    _lastPlaceSearchAt = Date.now();
-    status.textContent = 'Searching…';
-    try {
-        const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' +
-            encodeURIComponent(query);
-        const res = await fetch(url, {
-            headers: { 'Accept': 'application/json' },
-            signal: _placeSearchAbort.signal,
-        });
-        if (!res.ok) throw new Error('search failed');
-        const data = await res.json();
-        resultsEl.innerHTML = '';
-        const results = (Array.isArray(data) ? data : [])
-            .map(r => ({ name: String(r.display_name || '').split(',').slice(0, 3).join(',').trim(),
-                lat: parseFloat(r.lat), lng: parseFloat(r.lon) }))
-            .filter(r => r.name && Number.isFinite(r.lat) && Number.isFinite(r.lng));
-        if (!results.length) {
-            status.textContent = 'No places found';
-            return;
-        }
-        status.textContent = '';
-        for (const result of results) {
-            const row = document.createElement('div');
-            row.className = 'place-result';
-            row.setAttribute('role', 'button');
-            row.tabIndex = 0;
-            row.title = 'Add visited';
-            const name = document.createElement('span');
-            name.className = 'place-result-name';
-            name.textContent = result.name;
-            const actions = document.createElement('span');
-            actions.className = 'place-result-actions';
-            const favBtn = document.createElement('button');
-            favBtn.type = 'button';
-            favBtn.className = 'place-fav-btn';
-            favBtn.textContent = '★';
-            favBtn.title = 'Favourite';
-            favBtn.setAttribute('aria-label', `Favourite ${result.name}`);
-            favBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (tracker) tracker.addPlace('favourites', result.name, result.lat, result.lng);
-                status.textContent = `Saved to Favourites: ${result.name}`;
-            });
-            const wantBtn = document.createElement('button');
-            wantBtn.type = 'button';
-            wantBtn.className = 'place-want-btn';
-            wantBtn.innerHTML = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
-            wantBtn.title = 'Want to go';
-            wantBtn.setAttribute('aria-label', `Want to go: ${result.name}`);
-            wantBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (tracker) tracker.addPlace('wantToGo', result.name, result.lat, result.lng);
-                status.textContent = `Saved to Want to go: ${result.name}`;
-            });
-            const noteBtn = document.createElement('button');
-            noteBtn.type = 'button';
-            noteBtn.className = 'place-note-btn';
-            noteBtn.innerHTML = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-            noteBtn.title = 'Add note';
-            noteBtn.setAttribute('aria-label', `Add note at ${result.name}`);
-            noteBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                openNoteEditor({ lat: result.lat, lng: result.lng, placeName: result.name });
-            });
-            actions.append(favBtn, wantBtn, noteBtn);
-            row.append(name, actions);
-            const addVisited = () => {
-                if (!tracker) return;
-                if (tracker.addManualVisited(result.lat, result.lng)) {
-                    status.textContent = `Added visited: ${result.name}`;
-                    if (tracker.map) tracker.map.flyTo([result.lat, result.lng],
-                        Math.max(tracker.map.getZoom(), 13), { duration: 0.6 });
-                } else {
-                    status.textContent = 'Inside a privacy bubble';
-                }
-            };
-            row.addEventListener('click', addVisited);
-            row.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); addVisited(); }
-            });
-            resultsEl.appendChild(row);
-        }
-    } catch (e) {
-        if (e && e.name === 'AbortError') return;
-        status.textContent = 'Search failed';
-    }
-}
-
 // places panel + tap-to-add + long-press menu
 function openPlacesPanel() {
     if (!currentProfile) { window.openMapperAuth(false); return; }
-    closePlaceSearch();
     closeGamesPanel();
     if (tracker) tracker.renderPlacesList();
     document.getElementById('places-panel').classList.remove('hidden');
@@ -2976,12 +2945,12 @@ function resetSignedOutUi() {
     stopFriendRequestPolling();
     hideFriendToast();
     closeDotCard();
-    closePlaceSearch();
     closePlacesPanel();
     closeGamesPanel();
     stopGame();
     hideMapPlaceMenu();
     _sharingCache = { key: null, value: {} };
+    _sharingIncomingCache = { key: null, value: {} };
     if (tracker) {
         tracker.setPlaceMode(null);
         tracker.renderFriendIcons();
@@ -3512,11 +3481,16 @@ function sharePeople() {
     const people = [];
     if (tracker) {
         for (const friendId in tracker.friendsLocations) {
-            if (!getSharingSetting(friendId, 'circles')) continue;
+            if (!getIncomingSharingSetting(friendId, 'circles')) continue;
             const friend = tracker.friendsLocations[friendId];
             people.push({ color: friend.color, locations: friend.locations });
         }
-        people.push({ color: tracker.color, locations: tracker.visitedLocations });
+        const dim = tracker.visitedLocations.filter(loc => tracker.pointInBubble(loc));
+        if (dim.length) {
+            people.push({ color: tracker.color, locations: dim, alpha: 0.1 });
+        }
+        people.push({ color: tracker.color,
+            locations: tracker.visitedLocations.filter(loc => !tracker.pointInBubble(loc)) });
     }
     return people;
 }
@@ -3823,7 +3797,7 @@ async function renderSharePhoto(withTiles = true) {
             seen.add(key);
             pts.push(px, py);
         }
-        return { color: person.color, pts };
+        return { color: person.color, alpha: person.alpha, pts };
     });
     const drawPts = (c, pts) => {
         c.beginPath();
@@ -3845,7 +3819,7 @@ async function renderSharePhoto(withTiles = true) {
         const [r, g, b] = hexToRgb(person.color);
         if (tracker.heatmapEnabled) {
             fctx.globalCompositeOperation = 'source-over';
-            fctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.3)`;
+            fctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
             drawPts(fctx, person.pts);
         } else {
             tctx.globalCompositeOperation = 'source-over';
@@ -3853,7 +3827,7 @@ async function renderSharePhoto(withTiles = true) {
             tctx.fillStyle = 'rgba(0,0,0,1)';
             drawPts(tctx, person.pts);
             tctx.globalCompositeOperation = 'source-in';
-            tctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.3)`;
+            tctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${person.alpha !== undefined ? person.alpha : 0.3})`;
             tctx.fillRect(0, 0, W, H);
             fctx.globalCompositeOperation = 'source-over';
             fctx.drawImage(tmp, 0, 0);
@@ -3991,7 +3965,6 @@ document.addEventListener('keydown', (e) => {
     closeNoteEditor();
     closeNoteView();
     closePostComposer();
-    closePlaceSearch();
     closePlacesPanel();
     hideFriendToast();
     if (tracker) tracker.setPlaceMode(null);
@@ -4077,7 +4050,8 @@ function nearestNote(lat, lng, maxMeters) {
 }
 
 
-// ---- schema-v2 sync: notes / feed / messages / dot reactions --------
+// ---- schema-v2 sync: notes / feed / messages / dot reactions /
+// ---- sharing settings / saved places / privacy bubbles -------------
 // Supabase is the source of truth once signed in; localStorage stays as
 // the on-device cache and offline fallback. Local changes apply to the
 // cache first, then queue in mapper-sync-queue:<uid> and push; the
@@ -4119,6 +4093,12 @@ function loadMigrated() {
         interactions: !!m.interactions,
         reactions: !!m.reactions,
         done: !!m.done,
+        // chunk 2 (sharing / saved places / privacy bubbles) migrates
+        // separately: chunk 1's done is already true for existing users
+        sharing: Array.isArray(m.sharing) ? m.sharing : [],
+        places: Array.isArray(m.places) ? m.places : [],
+        bubbles: Array.isArray(m.bubbles) ? m.bubbles : [],
+        done2: !!m.done2,
     };
 }
 function saveMigrated(m) { saveLocal('schema2-migrated', m); }
@@ -4136,12 +4116,16 @@ function loadLastRemote() {
         notes: Array.isArray(m.notes) ? m.notes : [],
         feed: Array.isArray(m.feed) ? m.feed : [],
         messages: Array.isArray(m.messages) ? m.messages : [],
+        places: Array.isArray(m.places) ? m.places : [],
+        bubbles: Array.isArray(m.bubbles) ? m.bubbles : [],
+        sharing: Array.isArray(m.sharing) ? m.sharing : [],
     };
 }
 function updateSyncStatus() {
     if (!syncMe()) { setSyncStatus(''); return; }
     const pending = loadSyncQueue().length;
-    setSyncStatus(pending || !loadMigrated().done ? 'Sync pending' : '');
+    const mig = loadMigrated();
+    setSyncStatus(pending || !mig.done || !mig.done2 ? 'Sync pending' : '');
 }
 function syncError(error) {
     const e = new Error((error && error.message) || 'Sync failed');
@@ -4166,10 +4150,19 @@ function enqueueSync(op) {
     const key = op.type === 'note-upsert' ? `note:${op.note.id}`
         : op.type === 'feed-upsert' ? `feed:${op.post.id}`
         : op.type === 'feed-like' ? `like:${op.postId}`
-        : op.type === 'mark-read' ? `read:${op.friendId}` : null;
+        : op.type === 'mark-read' ? `read:${op.friendId}`
+        : op.type === 'sharing-upsert' ? `sharing:${op.friendId}`
+        : op.type === 'place-add' ? `place:${op.place.id}`
+        : op.type === 'bubble-upsert' ? `bubble:${op.bubble.id}` : null;
     if (key) q = q.filter(o => o._key !== key);
     if (op.type === 'note-delete') {
         q = q.filter(o => !(o.type === 'note-upsert' && o.note.id === op.noteId));
+    }
+    if (op.type === 'place-delete') {
+        q = q.filter(o => !(o.type === 'place-add' && o.place.id === op.placeId));
+    }
+    if (op.type === 'bubble-delete') {
+        q = q.filter(o => !(o.type === 'bubble-upsert' && o.bubble.id === op.bubbleId));
     }
     if (op.type === 'feed-delete') {
         q = q.filter(o => !(o.type === 'feed-upsert' && o.post.id === op.postId)
@@ -4219,6 +4212,11 @@ async function pushSyncOp(op) {
         case 'message-send': return pushMessage(op.friendId, op.message);
         case 'mark-read': return pushMarkRead(op.friendId);
         case 'dot-reaction': return pushDotReaction(op);
+        case 'sharing-upsert': return pushSharing(op);
+        case 'place-add': return pushPlace(op);
+        case 'place-delete': return pushPlaceDelete(op.placeId);
+        case 'bubble-upsert': return pushBubble(op.bubble);
+        case 'bubble-delete': return pushBubbleDelete(op.bubbleId);
         default: return null;
     }
 }
@@ -4513,6 +4511,155 @@ async function pushDotReaction(op) {
     }
 }
 
+// ---- sharing / saved places / privacy bubbles pushes ------------------
+function clampBubbleRadius(radius) {
+    return Math.min(5000, Math.max(100, Math.round(Number(radius) || 500)));
+}
+function placeDedupeKey(kind, place) {
+    return `${kind}|${Number(place.lat).toFixed(5)}|${Number(place.lng).toFixed(5)}`
+        + `|${String(place.name || '').trim().toLowerCase()}`;
+}
+function bubbleDedupeKey(bubble) {
+    return `${String(bubble.name || '').trim().toLowerCase()}`
+        + `|${Number(bubble.lat).toFixed(5)}|${Number(bubble.lng).toFixed(5)}`
+        + `|${clampBubbleRadius(bubble.radius)}`;
+}
+// Cache access by user id (the tracker's own load/save need its userId
+// to be the signed-in user; sync merge/migration address the cache
+// directly so a user switch mid-flight can't write the wrong cache).
+function loadPlacesCache(uid) {
+    const empty = { favourites: [], wantToGo: [] };
+    try {
+        const raw = JSON.parse(localStorage.getItem(`mapper-places:${uid}`) || 'null');
+        if (!raw) return empty;
+        const clean = (list) => (Array.isArray(list) ? list : [])
+            .filter(pl => pl && Number.isFinite(pl.lat) && Number.isFinite(pl.lng))
+            .map(pl => ({ id: String(pl.id || localId()),
+                name: typeof pl.name === 'string' && pl.name ? pl.name.slice(0, 120)
+                    : formatCoords(pl.lat, pl.lng),
+                lat: pl.lat, lng: pl.lng }));
+        return { favourites: clean(raw.favourites), wantToGo: clean(raw.wantToGo) };
+    } catch (e) { return empty; }
+}
+function savePlacesCache(uid, places) {
+    try { localStorage.setItem(`mapper-places:${uid}`, JSON.stringify(places)); }
+    catch (e) { /* storage unavailable */ }
+    if (tracker && tracker.userId === uid) tracker.renderPlaces();
+}
+function loadBubblesCache(uid) {
+    try {
+        const raw = JSON.parse(localStorage.getItem(`mapper-privacy-bubbles:${uid}`) || '[]');
+        if (!Array.isArray(raw)) return [];
+        return raw.filter(b => b && Number.isFinite(b.lat) && Number.isFinite(b.lng)
+                && Number.isFinite(b.radius) && b.radius > 0)
+            .map(b => ({ id: String(b.id || localId()),
+                name: typeof b.name === 'string' ? b.name.slice(0, 40) : '',
+                lat: b.lat, lng: b.lng, radius: clampBubbleRadius(b.radius),
+                members: Array.isArray(b.members)
+                    ? [...new Set(b.members.filter(m => typeof m === 'string'))]
+                    : [] }));
+    } catch (e) { return []; }
+}
+function saveBubblesCache(uid, bubbles) {
+    try {
+        localStorage.setItem(`mapper-privacy-bubbles:${uid}`, JSON.stringify(bubbles));
+    } catch (e) { /* storage unavailable */ }
+    if (tracker && tracker.userId === uid) {
+        // enforcement reads tracker.privacyBubbles via loadPrivacyBubbles,
+        // which caches per user — refresh both so remote bubbles apply
+        // to foreground/background checks right away, offline included
+        tracker.privacyBubbles = bubbles;
+        tracker._bubblesLoadedFor = uid;
+        tracker.renderPrivacyBubbles();
+        tracker.renderPrivacyBubbleList();
+    }
+}
+
+async function pushSharing(op) {
+    const me = syncMe();
+    const s = op.settings || {};
+    const pick = (key) => typeof s[key] === 'boolean' ? s[key] : SHARING_DEFAULTS[key];
+    checkSync(await sb.from('sharing_settings').upsert({
+        user_id: me, friend_id: op.friendId,
+        show_current_location: pick('currentLocation'),
+        show_circles: pick('circles'),
+        include_privacy_bubbles: pick('privacyBubbles'),
+    }, { onConflict: 'user_id,friend_id' }));
+    markMigrated('sharing', op.friendId);
+}
+
+async function pushPlace(op) {
+    const me = syncMe();
+    const place = op.place;
+    checkSync(await sb.from('saved_places').upsert({
+        id: place.id, user_id: me,
+        kind: op.kind === 'want_to_go' ? 'want_to_go' : 'favourite',
+        name: String(place.name || '').slice(0, 120),
+        lat: place.lat, lng: place.lng,
+    }, { onConflict: 'id' }));
+    markMigrated('places', place.id);
+}
+
+async function pushPlaceDelete(placeId) {
+    const me = syncMe();
+    checkSync(await sb.from('saved_places').delete()
+        .eq('id', placeId).eq('user_id', me));
+}
+
+// privacy_bubble_members (bubble_id, user_id) is live but not in
+// supabase/schema-v2.sql. Code defensively: if the table/columns
+// aren't there, members stay in the local cache (flagged so a later
+// fetch doesn't overwrite them, and they upload once the table
+// appears) instead of breaking bubble sync.
+function isMissingTableError(e) {
+    return ['PGRST205', '42P01', 'PGRST204', '42703'].includes(e && e.code)
+        || /privacy_bubble_members/.test((e && e.message) || '')
+            && /does not exist|not found|schema cache/i.test((e && e.message) || '');
+}
+async function replaceBubbleMembers(bubbleId, members) {
+    try {
+        checkSync(await sb.from('privacy_bubble_members').delete()
+            .eq('bubble_id', bubbleId));
+        for (const uid of [...new Set(members || [])].filter(isUuid)) {
+            const { error } = await sb.from('privacy_bubble_members')
+                .insert({ bubble_id: bubbleId, user_id: uid });
+            if (error && !['23503', '23505'].includes(error.code)) {
+                throw syncError(error);
+            }
+        }
+        saveLocal('bubble-members-local', false);
+    } catch (e) {
+        if (isMissingTableError(e)) {
+            console.warn('privacy_bubble_members unavailable, members kept on this device', e);
+            saveLocal('bubble-members-local', true);
+            return;
+        }
+        throw e;
+    }
+}
+
+async function pushBubble(bubble) {
+    const me = syncMe();
+    checkSync(await sb.from('privacy_bubbles').upsert({
+        id: bubble.id, user_id: me,
+        name: String(bubble.name || '').slice(0, 40),
+        lat: bubble.lat, lng: bubble.lng,
+        radius_m: clampBubbleRadius(bubble.radius),
+    }, { onConflict: 'id' }));
+    await replaceBubbleMembers(bubble.id, bubble.members);
+    markMigrated('bubbles', bubble.id);
+}
+
+async function pushBubbleDelete(bubbleId) {
+    const me = syncMe();
+    checkSync(await sb.from('privacy_bubbles').delete()
+        .eq('id', bubbleId).eq('user_id', me));
+    try {
+        await sb.from('privacy_bubble_members').delete()
+            .eq('bubble_id', bubbleId);
+    } catch (e) { /* cascade or missing table: nothing to clean */ }
+}
+
 // ---- legacy migration ---------------------------------------------------
 // Local ids are UUIDs (crypto.randomUUID); anything else gets a fresh
 // UUID everywhere it is referenced before uploading.
@@ -4655,6 +4802,122 @@ async function migrateLocalSync() {
     return ok;
 }
 
+// Chunk 2 migration: legacy local sharing settings / saved places /
+// privacy bubbles upload once per user (done2 + per-item marks in
+// mapper-schema2-migrated:<uid>). Remote rows are fetched first so
+// dedupe can adopt them: a sharing row already on the server wins
+// over the local copy, places dedupe by kind + rounded coords +
+// name, bubbles by id then name + rounded coords + radius. Local
+// duplicates are dropped from the cache. Partial failure resumes
+// from the marks without duplicating (pushes are upserts by id).
+async function migrateLocalSync2() {
+    const me = syncMe();
+    if (!me || loadMigrated().done2) return true;
+    let sharingRows, placeRows, bubbleRows;
+    try {
+        const [sharingRes, placesRes, bubblesRes] = await Promise.all([
+            sb.from('sharing_settings').select('*').eq('user_id', me),
+            sb.from('saved_places').select('*').eq('user_id', me),
+            sb.from('privacy_bubbles').select('*').eq('user_id', me),
+        ]);
+        sharingRows = checkSync(sharingRes) || [];
+        placeRows = checkSync(placesRes) || [];
+        bubbleRows = checkSync(bubblesRes) || [];
+    } catch (e) {
+        console.warn('Sharing/places/bubbles migration deferred', e);
+        updateSyncStatus();
+        return false;
+    }
+    let ok = true;
+    const attempt = async (fn, mark) => {
+        try { await fn(); }
+        catch (e) {
+            if (isPermanentSyncError(e)) {
+                console.warn('Migration skipping item', e.message);
+                if (mark) mark();
+            } else ok = false;
+        }
+    };
+
+    const remoteSharingFriends = new Set(
+        (Array.isArray(sharingRows) ? sharingRows : []).map(r => r.friend_id));
+    for (const [friendId, settings] of Object.entries(loadSharingSettings())) {
+        if (loadMigrated().sharing.includes(friendId)) continue;
+        if (!isUuid(friendId) || remoteSharingFriends.has(friendId)) {
+            markMigrated('sharing', friendId); // remote row wins / junk id
+            continue;
+        }
+        await attempt(() => pushSharing({ friendId, settings }),
+            () => markMigrated('sharing', friendId));
+    }
+
+    const remotePlaceByKey = new Map();
+    for (const row of Array.isArray(placeRows) ? placeRows : []) {
+        const key = placeDedupeKey(row.kind, row);
+        if (!remotePlaceByKey.has(key)) remotePlaceByKey.set(key, row);
+    }
+    const localPlaces = loadPlacesCache(me);
+    const keptPlaces = { favourites: [], wantToGo: [] };
+    const seenPlaceKeys = new Set();
+    for (const [localKind, dbKind] of [['favourites', 'favourite'], ['wantToGo', 'want_to_go']]) {
+        for (const place of localPlaces[localKind]) {
+            if (!isUuid(place.id)) place.id = localId();
+            const key = placeDedupeKey(dbKind, place);
+            if (seenPlaceKeys.has(key)) continue; // local duplicate
+            seenPlaceKeys.add(key);
+            const remote = remotePlaceByKey.get(key);
+            if (remote && remote.id !== place.id) place.id = remote.id;
+            keptPlaces[localKind].push(place);
+            if (loadMigrated().places.includes(place.id)) continue;
+            if (remote) { markMigrated('places', place.id); continue; }
+            await attempt(() => pushPlace({ kind: dbKind, place }),
+                () => markMigrated('places', place.id));
+        }
+    }
+    if (JSON.stringify(keptPlaces) !== JSON.stringify(localPlaces)) {
+        savePlacesCache(me, keptPlaces);
+    }
+
+    const remoteBubbleById = new Map();
+    const remoteBubbleByKey = new Map();
+    for (const row of Array.isArray(bubbleRows) ? bubbleRows : []) {
+        remoteBubbleById.set(row.id, row);
+        const key = bubbleDedupeKey({ name: row.name, lat: row.lat,
+            lng: row.lng, radius: row.radius_m });
+        if (!remoteBubbleByKey.has(key)) remoteBubbleByKey.set(key, row);
+    }
+    const localBubbles = loadBubblesCache(me);
+    const keptBubbles = [];
+    const seenBubbleKeys = new Set();
+    for (const bubble of localBubbles) {
+        if (!isUuid(bubble.id)) bubble.id = localId();
+        const key = bubbleDedupeKey(bubble);
+        if (seenBubbleKeys.has(key)) continue; // local duplicate
+        seenBubbleKeys.add(key);
+        const remote = remoteBubbleById.get(bubble.id)
+            || remoteBubbleByKey.get(key);
+        if (remote && remote.id !== bubble.id) bubble.id = remote.id;
+        keptBubbles.push(bubble);
+        if (loadMigrated().bubbles.includes(bubble.id)) continue;
+        if (remote) {
+            markMigrated('bubbles', bubble.id);
+            if (Array.isArray(bubble.members) && bubble.members.length) {
+                await attempt(() => replaceBubbleMembers(bubble.id, bubble.members));
+            }
+            continue;
+        }
+        await attempt(() => pushBubble(bubble),
+            () => markMigrated('bubbles', bubble.id));
+    }
+    if (JSON.stringify(keptBubbles) !== JSON.stringify(localBubbles)) {
+        saveBubblesCache(me, keptBubbles);
+    }
+
+    if (ok) { const mig = loadMigrated(); mig.done2 = true; saveMigrated(mig); }
+    updateSyncStatus();
+    return ok;
+}
+
 // ---- remote load + merge ------------------------------------------------
 function profileShape(map, id) {
     const p = map[id];
@@ -4667,16 +4930,26 @@ function profileShape(map, id) {
 async function fetchRemoteSync() {
     const me = syncMe();
     if (!me) return false;
-    const [notesRes, postsRes, messagesRes, reactionsRes] = await Promise.all([
+    const [notesRes, postsRes, messagesRes, reactionsRes,
+        sharingRes, placesRes, bubblesRes] = await Promise.all([
         sb.from('notes').select('*').order('created_at', { ascending: false }).limit(500),
         sb.from('feed_posts').select('*').order('created_at', { ascending: false }).limit(200),
         sb.from('messages').select('*').order('created_at', { ascending: false }).limit(1000),
         sb.from('dot_reactions').select('*').order('created_at', { ascending: false }).limit(1000),
+        // own rows (what I share) + rows where friend_id is me (what
+        // friends share with me); RLS allows exactly those two sets
+        sb.from('sharing_settings').select('*')
+            .or(`user_id.eq.${me},friend_id.eq.${me}`),
+        sb.from('saved_places').select('*').eq('user_id', me),
+        sb.from('privacy_bubbles').select('*').eq('user_id', me),
     ]);
     const noteRows = checkSync(notesRes) || [];
     const postRows = checkSync(postsRes) || [];
     const messageRows = checkSync(messagesRes) || [];
     const reactionRows = checkSync(reactionsRes) || [];
+    const sharingRows = checkSync(sharingRes) || [];
+    const placeRows = checkSync(placesRes) || [];
+    const bubbleRows = checkSync(bubblesRes) || [];
     const noteIds = (Array.isArray(noteRows) ? noteRows : []).map(n => n.id);
     const postIds = (Array.isArray(postRows) ? postRows : []).map(p => p.id);
     const empty = Promise.resolve({ data: [], error: null });
@@ -4956,9 +5229,171 @@ async function fetchRemoteSync() {
         } catch (e) { /* storage unavailable */ }
     }
 
+    // sharing settings: remote own rows are truth (pending local
+    // toggles and not-yet-migrated legacy entries win until pushed);
+    // incoming rows replace the cache wholesale
+    const pendingSharing = new Set(queue.filter(o => o.type === 'sharing-upsert')
+        .map(o => o.friendId));
+    const rowSettings = (row) => ({
+        currentLocation: !!row.show_current_location,
+        circles: !!row.show_circles,
+        privacyBubbles: !!row.include_privacy_bubbles,
+    });
+    const remoteOutgoing = {};
+    const incoming = {};
+    for (const row of Array.isArray(sharingRows) ? sharingRows : []) {
+        if (row.user_id === me) remoteOutgoing[row.friend_id] = rowSettings(row);
+        else if (row.friend_id === me) incoming[row.user_id] = rowSettings(row);
+    }
+    const localOutgoing = loadSharingSettings();
+    const mergedOutgoing = { ...remoteOutgoing };
+    for (const [friendId, settings] of Object.entries(localOutgoing)) {
+        if (pendingSharing.has(friendId)
+            || (!(friendId in remoteOutgoing)
+                && !mig.sharing.includes(friendId)
+                && !lastRemote.sharing.includes(friendId))) {
+            mergedOutgoing[friendId] = settings;
+        }
+    }
+    const outgoingChanged = JSON.stringify(mergedOutgoing)
+        !== JSON.stringify(localOutgoing);
+    if (outgoingChanged) saveSharingSettings(mergedOutgoing);
+    const incomingChanged = JSON.stringify(incoming)
+        !== JSON.stringify(loadIncomingSharingSettings());
+    if (incomingChanged) saveIncomingSharingSettings(incoming);
+
+    // saved places: remote wins, exact duplicates (kind + rounded
+    // coords + name) collapse and the extra rows get deleted;
+    // pending adds / unmigrated local places survive the merge
+    const pendingPlaceAdds = new Set(queue.filter(o => o.type === 'place-add')
+        .map(o => o.place.id));
+    const pendingPlaceDeletes = new Set(queue.filter(o => o.type === 'place-delete')
+        .map(o => o.placeId));
+    const mergedPlaces = { favourites: [], wantToGo: [] };
+    const remotePlaceIds = new Set();
+    const seenPlaceKeys = new Set();
+    const duplicatePlaceIds = [];
+    for (const row of Array.isArray(placeRows) ? placeRows : []) {
+        if (pendingPlaceDeletes.has(row.id)) continue;
+        if (row.kind !== 'favourite' && row.kind !== 'want_to_go') continue;
+        const key = placeDedupeKey(row.kind, row);
+        if (seenPlaceKeys.has(key)) { duplicatePlaceIds.push(row.id); continue; }
+        seenPlaceKeys.add(key);
+        remotePlaceIds.add(row.id);
+        mergedPlaces[row.kind === 'want_to_go' ? 'wantToGo' : 'favourites'].push({
+            id: row.id,
+            name: row.name || formatCoords(row.lat, row.lng),
+            lat: row.lat, lng: row.lng,
+        });
+    }
+    const localPlaces = loadPlacesCache(me);
+    for (const [localKind, dbKind] of [['favourites', 'favourite'], ['wantToGo', 'want_to_go']]) {
+        for (const place of localPlaces[localKind]) {
+            if (remotePlaceIds.has(place.id)
+                || pendingPlaceDeletes.has(place.id)) continue;
+            const key = placeDedupeKey(dbKind, place);
+            if (seenPlaceKeys.has(key)) continue; // remote copy wins
+            if (pendingPlaceAdds.has(place.id)
+                || !mig.places.includes(place.id)
+                || !lastRemote.places.includes(place.id)) {
+                seenPlaceKeys.add(key);
+                mergedPlaces[localKind].push(place);
+            }
+        }
+    }
+    if (JSON.stringify(mergedPlaces) !== JSON.stringify(localPlaces)) {
+        savePlacesCache(me, mergedPlaces);
+    }
+    for (const id of duplicatePlaceIds) {
+        enqueueSync({ type: 'place-delete', placeId: id });
+    }
+
+    // privacy bubbles: remote wins for synced ids (a pending local
+    // edit wins until it pushes); local-only bubbles survive until
+    // migrated. The merged list lands in the localStorage cache
+    // enforcement reads, so checks keep working offline.
+    const pendingBubbleUpserts = new Set(queue.filter(o => o.type === 'bubble-upsert')
+        .map(o => o.bubble.id));
+    const pendingBubbleDeletes = new Set(queue.filter(o => o.type === 'bubble-delete')
+        .map(o => o.bubbleId));
+    const localBubbles = loadBubblesCache(me);
+    // Members per bubble, best effort (table may be missing): on any
+    // failure keep the local members instead of wiping them. If
+    // members were kept local-only and the table now answers, queue
+    // those bubbles so their members upload.
+    let remoteMembers = null;
+    const ownBubbleIds = (Array.isArray(bubbleRows) ? bubbleRows : []).map(r => r.id);
+    if (ownBubbleIds.length) {
+        try {
+            const memberRows = checkSync(await sb.from('privacy_bubble_members')
+                .select('bubble_id, user_id').in('bubble_id', ownBubbleIds)) || [];
+            remoteMembers = {};
+            for (const row of Array.isArray(memberRows) ? memberRows : []) {
+                (remoteMembers[row.bubble_id] = remoteMembers[row.bubble_id] || [])
+                    .push(row.user_id);
+            }
+        } catch (e) {
+            if (isMissingTableError(e)) saveLocal('bubble-members-local', true);
+            else console.warn('Bubble members load failed, keeping saved copy', e);
+        }
+    }
+    const membersWereLocal = loadLocal('bubble-members-local', false) === true;
+    const mergedBubbles = [];
+    const remoteBubbleIds = new Set();
+    const bubblesToRepush = [];
+    for (const row of Array.isArray(bubbleRows) ? bubbleRows : []) {
+        if (pendingBubbleDeletes.has(row.id)) continue;
+        remoteBubbleIds.add(row.id);
+        const local = localBubbles.find(b => b.id === row.id);
+        if (pendingBubbleUpserts.has(row.id) && local) {
+            mergedBubbles.push(local);
+            continue;
+        }
+        const remoteList = remoteMembers ? (remoteMembers[row.id] || []) : null;
+        const localList = local && Array.isArray(local.members) ? local.members : [];
+        let members;
+        if (remoteList === null) {
+            members = localList;
+        } else if (membersWereLocal
+                && JSON.stringify([...localList].sort())
+                    !== JSON.stringify([...remoteList].sort())) {
+            members = localList;
+            bubblesToRepush.push(row.id);
+        } else {
+            members = remoteList;
+        }
+        mergedBubbles.push({
+            id: row.id, name: row.name || '',
+            lat: row.lat, lng: row.lng,
+            radius: clampBubbleRadius(row.radius_m),
+            members,
+        });
+    }
+    for (const bubble of localBubbles) {
+        if (remoteBubbleIds.has(bubble.id)
+            || pendingBubbleDeletes.has(bubble.id)) continue;
+        if (pendingBubbleUpserts.has(bubble.id)
+            || !mig.bubbles.includes(bubble.id)
+            || !lastRemote.bubbles.includes(bubble.id)) {
+            mergedBubbles.push(bubble);
+        }
+    }
+    if (JSON.stringify(mergedBubbles) !== JSON.stringify(localBubbles)) {
+        saveBubblesCache(me, mergedBubbles);
+    }
+    if (remoteMembers && membersWereLocal && !bubblesToRepush.length) {
+        saveLocal('bubble-members-local', false);
+    }
+    for (const id of bubblesToRepush) {
+        const bubble = mergedBubbles.find(b => b.id === id);
+        if (bubble) enqueueSync({ type: 'bubble-upsert', bubble: { ...bubble } });
+    }
+
     saveLocal('schema2-remote', {
         notes: [...remoteNoteIds], feed: [...remotePostIds],
         messages: [...remoteMessageIds],
+        places: [...remotePlaceIds], bubbles: [...remoteBubbleIds],
+        sharing: Object.keys(remoteOutgoing),
     });
     _syncLastFetchAt = Date.now();
     renderNoteMarkers();
@@ -4966,6 +5401,21 @@ async function fetchRemoteSync() {
     renderMessagesList();
     if (_openThreadFriend) renderThread();
     if (_openDot) renderDotReactions();
+    if (outgoingChanged) {
+        const profileModal = document.getElementById('profile-modal');
+        if (profileModal && profileModal.style.display !== 'none'
+            && profileModal.style.display !== '') renderSharingSettings();
+    }
+    if (incomingChanged && tracker && tracker.userId === me) {
+        // a friend changed what they share with me: re-enforce now,
+        // and reload friend points if Show friends is on (a friend
+        // who shared nothing was never fetched; one who stopped
+        // sharing drops out)
+        tracker.renderFriendIcons();
+        tracker.updateMask();
+        const slider = document.getElementById('show-friends-slider');
+        if (slider && slider.checked) await tracker.loadFriendsLocations();
+    }
     return true;
 }
 
@@ -4980,6 +5430,8 @@ async function initSchema2Sync() {
         if (syncMe() !== me) return;
         if (flushed) {
             await migrateLocalSync();
+            if (syncMe() !== me) return;
+            await migrateLocalSync2();
             await flushSyncQueue();
         }
         if (syncMe() !== me) return;
@@ -5188,7 +5640,6 @@ async function openNoteEditor({ note = null, lat, lng, placeName = '' } = {}) {
     if (!currentProfile) { window.openMapperAuth(false); return; }
     if (note && note.userId && note.userId !== currentProfile.id) return;
     closePlacesPanel();
-    closePlaceSearch();
     closeDotCard();
     _noteDraft = {
         id: note ? note.id : null,
@@ -6159,7 +6610,6 @@ function saveGames(state) { saveLocal('games', state); }
 
 function openGamesPanel() {
     if (!currentProfile) { window.openMapperAuth(false); return; }
-    closePlaceSearch();
     closePlacesPanel();
     document.getElementById('games-panel').classList.remove('hidden');
     renderGamesPanel();

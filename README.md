@@ -126,17 +126,20 @@ Notes:
   out stops it. The web/PWA version is foreground-only, unchanged.
   Sideloadly build steps above are unchanged — `pod install` in the
   workflow picks the plugin up automatically.
-- **Privacy bubbles:** Profile → Settings → Privacy bubbles. Place a
-  circle (tap map, drag centre, radius slider) where Mapper won't record
-  location — foreground, background and offline-queue points inside are
-  dropped before saving. Saving a bubble over already-saved points asks
-  before removing them. Bubbles are stored per user in localStorage on
-  that device only (no database table), so they don't sync between
-  devices and are never shown to friends or in share photos.
+- **Privacy bubbles:** Profile → Settings → Privacy bubbles. A new
+  bubble starts at your current location (or the map centre); drag
+  the centre, set the radius, and pick who can see it. New points
+  inside a bubble are never recorded. Points already inside stay —
+  they are never deleted, they draw dimmer on your map, and they are
+  hidden from friends who are not members of that bubble. Bubbles
+  sync through `privacy_bubbles` + `privacy_bubble_members` with
+  localStorage as the cache enforcement reads, so checks work
+  offline. They only appear in your share photo if you turn on
+  "Include privacy bubbles" for a friend.
 
 ## Notes, feed, messages (synced) + schema v2
 
-Notes at places (tap your circle, long-press, place search, or
+Notes at places (tap your circle, long-press, or
 Places → Notes), the Feed tab, and Messages (including dot reactions
 landing in the friend's thread) sync through the schema-v2 tables
 below. localStorage stays as the on-device cache and offline
@@ -166,9 +169,9 @@ read-only.
 4. Check **Table Editor**: you should see the new tables listed
    below, each with RLS enabled.
 
-What each part does (notes/feed/messages/dot reactions are wired;
-sharing settings, saved places, privacy bubbles, invites/skins and
-games are still local-only until their wiring chunks):
+What each part does (notes/feed/messages/dot reactions, sharing
+settings, saved places and privacy bubbles are wired; invites/skins
+and games are still local-only until their wiring chunk):
 
 - `notes`, `note_tags`, `note_visible_to`, `note_media` +
   `note-media` bucket — notes sync across devices and are visible
@@ -180,11 +183,22 @@ games are still local-only until their wiring chunks):
 - `messages` — message threads actually deliver between friends
   (text and dot-reaction messages), with read receipts (`read_at`).
 - `dot_reactions` — circle likes/reactions reach the circle's owner.
-- `sharing_settings` — per-friend sharing choices sync and can be
-  read by the friend they apply to.
+- `sharing_settings` — per-friend sharing choices (Profile →
+  Settings) sync; the friend they apply to can read them, and this
+  device enforces what friends share with you (circles and
+  current-location icon hide when a friend turns them off for you).
+  "Include privacy bubbles" only puts your own bubbles in your
+  share photo — bubbles are own-only rows, so a friend's bubbles
+  can never be shown to you.
 - `saved_places` — favourites and want-to-go sync across devices.
-- `privacy_bubbles` — privacy bubbles sync across devices (still
-  only ever readable by their owner).
+- `privacy_bubbles` + `privacy_bubble_members` — privacy bubbles
+  and who can see each one sync across devices. Note:
+  `privacy_bubble_members` is not in `supabase/schema-v2.sql` yet;
+  if the table is missing, members stay on the device and upload
+  once it exists. Hiding in-bubble points on a friend's device
+  also needs that friend to be able to read the bubble + members
+  rows; with own-only RLS on `privacy_bubbles` the app cannot hide
+  them there.
 - `invites`, `perk_unlocks`, `redeem_invite(code)` — invite codes.
   Redeeming a code grants the inviter perk rows by accepted-invite
   count: 1 `skin_glow`, 2 `skin_ring`, 3 `skin_sparkle` +
@@ -197,10 +211,10 @@ games are still local-only until their wiring chunks):
   dots) or `cover_area` (score = % covered, one decimal; settings
   holds radius/minutes/centre).
 
-Running the SQL is required for notes/feed/messages sync; without
-it those features keep working from the local cache and stay
-"Sync pending". The remaining local-only features keep working
-as-is until follow-ups wire them to their tables.
+Running the SQL is required for sync; without it those features
+keep working from the local cache and stay "Sync pending". The
+remaining local-only features keep working as-is until a follow-up
+wires them to their tables.
 
 ## Dot skins, invite unlocks, games (local-only)
 
@@ -221,3 +235,9 @@ game sessions are stored per user in localStorage on that device
 only; the friend scores on the results screen are a labelled local
 sample, not real results. Running `supabase/schema-v2.sql` (above)
 adds the tables that will make unlocks and multiplayer games real.
+
+## Ideas for later
+
+- **Place search (parked):** search by place name to add a
+  favourite / want-to-go / visited circle / note. Removed for now;
+  add places by tapping the map or long-pressing instead.
