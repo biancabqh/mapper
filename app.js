@@ -1837,11 +1837,11 @@ class MapTracker {
                 if (!bubbleError && Array.isArray(friendBubbles) && friendBubbles.length) {
                     let allowed = new Set();
                     const { data: memberRows, error: memberError } = await sb
-                        .from('privacy_bubble_members').select('bubble_id, user_id')
+                        .from('privacy_bubble_members').select('bubble_id, friend_id')
                         .in('bubble_id', friendBubbles.map(b => b.id));
                     if (!memberError && Array.isArray(memberRows)) {
                         allowed = new Set(memberRows
-                            .filter(m => m.user_id === this.userId)
+                            .filter(m => m.friend_id === this.userId)
                             .map(m => m.bubble_id));
                     }
                     const hidden = friendBubbles.filter(b => !allowed.has(b.id));
@@ -4691,8 +4691,8 @@ async function pushPlaceDelete(placeId) {
         .eq('id', placeId).eq('user_id', me));
 }
 
-// privacy_bubble_members (bubble_id, user_id) is defined in
-// supabase/schema-v3-privacy.sql. Code defensively: if the table/columns
+// privacy_bubble_members (bubble_id, friend_id) is the live table;
+// supabase/schema-v3-privacy.sql documents/enforces it. Code defensively: if the table/columns
 // aren't there, members stay in the local cache (flagged so a later
 // fetch doesn't overwrite them, and they upload once the table
 // appears) instead of breaking bubble sync.
@@ -4707,7 +4707,7 @@ async function replaceBubbleMembers(bubbleId, members) {
             .eq('bubble_id', bubbleId));
         for (const uid of [...new Set(members || [])].filter(isUuid)) {
             const { error } = await sb.from('privacy_bubble_members')
-                .insert({ bubble_id: bubbleId, user_id: uid });
+                .insert({ bubble_id: bubbleId, friend_id: uid });
             if (error && !['23503', '23505'].includes(error.code)) {
                 throw syncError(error);
             }
@@ -5420,11 +5420,11 @@ async function fetchRemoteSync() {
     if (ownBubbleIds.length) {
         try {
             const memberRows = checkSync(await sb.from('privacy_bubble_members')
-                .select('bubble_id, user_id').in('bubble_id', ownBubbleIds)) || [];
+                .select('bubble_id, friend_id').in('bubble_id', ownBubbleIds)) || [];
             remoteMembers = {};
             for (const row of Array.isArray(memberRows) ? memberRows : []) {
                 (remoteMembers[row.bubble_id] = remoteMembers[row.bubble_id] || [])
-                    .push(row.user_id);
+                    .push(row.friend_id);
             }
         } catch (e) {
             if (isMissingTableError(e)) saveLocal('bubble-members-local', true);

@@ -9,9 +9,10 @@
 -- practice never happened). Points were never deleted; this patch
 -- keeps it that way -- it only controls who can READ them.
 --
---   1. privacy_bubble_members (bubble_id, user_id): who may see
---      points inside a bubble. The app already reads/writes this
---      table; it existed live but was not in schema-v2.sql.
+--   1. privacy_bubble_members (bubble_id, friend_id): who may see
+--      points inside a bubble. The table already exists live with
+--      a friend_id column (it is not in schema-v2.sql); the app
+--      reads/writes that column name.
 --   2. privacy_bubbles: owner full access; friends of the owner may
 --      SELECT bubbles so their app can hide in-bubble points. RLS
 --      cannot restrict columns, so friends can also read the bubble
@@ -23,13 +24,15 @@
 --      keep working, but in-bubble points are hidden there too
 --      (a share-link viewer is never a bubble member).
 --
--- RISK / READ BEFORE RUNNING: visited_locations predates this repo,
--- so its existing policies are not known here. This file drops a
--- list of plausible policy names and recreates select/insert/
--- update/delete. Postgres ORs permissive policies together, so if
--- the live table has a SELECT policy with some other name, it will
--- still grant access and the tightening will NOT take effect.
--- Before/after running, check with:
+-- visited_locations predates this repo. Its live policies are
+-- known and dropped by name below ("Friends can view each other's
+-- locations", "Users can delete own locations", "Users can insert
+-- own locations", "Users can read own locations", "Users can view
+-- own and friends locations"), as are privacy_bubbles_all and
+-- privacy_bubble_members_all. Postgres ORs permissive policies
+-- together, so any other leftover permissive SELECT policy would
+-- still grant access and the tightening would NOT take effect.
+-- After running, check with:
 --   select policyname, cmd, roles, qual
 --   from pg_policies
 --   where schemaname = 'public' and tablename = 'visited_locations';
@@ -82,7 +85,7 @@ as $$
               )) <= b.radius_m
           and not exists (
                 select 1 from public.privacy_bubble_members m
-                where m.bubble_id = b.id and m.user_id = p_viewer)
+                where m.bubble_id = b.id and m.friend_id = p_viewer)
     );
 $$;
 
@@ -124,12 +127,30 @@ create index if not exists privacy_bubbles_user_idx
 create table if not exists public.privacy_bubble_members (
     bubble_id uuid not null
         references public.privacy_bubbles (id) on delete cascade,
-    user_id uuid not null
+    friend_id uuid not null
         references public.profiles (id) on delete cascade,
-    primary key (bubble_id, user_id)
+    primary key (bubble_id, friend_id)
 );
-create index if not exists privacy_bubble_members_user_idx
-    on public.privacy_bubble_members (user_id);
+
+-- If an earlier draft of this file created the column as user_id,
+-- rename it to the live name (no-op on the live table).
+do $$
+begin
+    if exists (
+        select 1 from pg_attribute
+        where attrelid = 'public.privacy_bubble_members'::regclass
+          and attname = 'user_id' and not attisdropped)
+       and not exists (
+        select 1 from pg_attribute
+        where attrelid = 'public.privacy_bubble_members'::regclass
+          and attname = 'friend_id' and not attisdropped) then
+        alter table public.privacy_bubble_members
+            rename column user_id to friend_id;
+    end if;
+end $$;
+
+create index if not exists privacy_bubble_members_friend_idx
+    on public.privacy_bubble_members (friend_id);
 
 -- If the table already existed live without these constraints, add
 -- them now (no-op when they are already there).
@@ -140,7 +161,7 @@ begin
         where conrelid = 'public.privacy_bubble_members'::regclass
           and contype = 'p') then
         alter table public.privacy_bubble_members
-            add primary key (bubble_id, user_id);
+            add primary key (bubble_id, friend_id);
     end if;
     if not exists (
         select 1 from pg_constraint
@@ -161,9 +182,9 @@ begin
           and conkey = array[(
               select attnum from pg_attribute
               where attrelid = 'public.privacy_bubble_members'::regclass
-                and attname = 'user_id')]::smallint[]) then
+                and attname = 'friend_id')]::smallint[]) then
         alter table public.privacy_bubble_members
-            add foreign key (user_id)
+            add foreign key (friend_id)
             references public.profiles (id) on delete cascade;
     end if;
 end $$;
@@ -215,7 +236,7 @@ drop policy if exists privacy_bubble_members_delete
 create policy privacy_bubble_members_select
     on public.privacy_bubble_members
     for select to authenticated
-    using (user_id = auth.uid()
+    using (friend_id = auth.uid()
            or public.is_bubble_owner(bubble_id, auth.uid()));
 create policy privacy_bubble_members_insert
     on public.privacy_bubble_members
@@ -242,8 +263,22 @@ grant select, insert, update, delete
 -- ---------------------------------------------------------------------
 alter table public.visited_locations enable row level security;
 
--- Plausible names for the pre-repo policies. Any other permissive
--- SELECT policy left on the table defeats this (see header).
+-- Live pre-repo policy names (verified in the dashboard), plus
+-- plausible variants and this file's own names for re-runs. Any
+-- other permissive SELECT policy left on the table defeats this
+-- (see header).
+drop policy if exists "Friends can view each other's locations"
+    on public.visited_locations;
+drop policy if exists "Users can delete own locations"
+    on public.visited_locations;
+drop policy if exists "Users can insert own locations"
+    on public.visited_locations;
+drop policy if exists "Users can read own locations"
+    on public.visited_locations;
+drop policy if exists "Users can view own and friends locations"
+    on public.visited_locations;
+drop policy if exists visited_locations_select_anon
+    on public.visited_locations;
 drop policy if exists visited_locations_all on public.visited_locations;
 drop policy if exists visited_locations_select on public.visited_locations;
 drop policy if exists visited_locations_insert on public.visited_locations;
