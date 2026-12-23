@@ -392,8 +392,14 @@ document.getElementById('auth-forgot').addEventListener('click', async () => {
         const { error } = await sb.auth.resetPasswordForEmail(email, {
             redirectTo: window.location.href.split(/[?#]/)[0]
         });
-        errEl.textContent = error ? error.message
-            : 'Password reset email sent — check your inbox.';
+        // Supabase rejects some addresses (e.g. role addresses like
+        // admin@…) on the reset path even though sign-in accepts them;
+        // don't report those as an invalid sign-in email.
+        errEl.textContent = !error
+            ? 'Password reset email sent — check your inbox.'
+            : (error.code === 'email_address_invalid'
+                ? 'Password reset by email is not available for this address. Sign in with your password instead.'
+                : error.message);
     } finally {
         btn.disabled = false;
     }
